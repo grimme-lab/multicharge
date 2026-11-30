@@ -46,17 +46,56 @@ module multicharge_ewald
    implicit none
    private
 
-   public :: get_alpha, get_ewald_setup
+   public :: get_alpha, get_ewald_setup, ewald_data
+   public :: prepare_amat_rec, prepare_damat_rec, prepare_hess_rec
+   public :: get_amat_rec, get_damat_rec, get_hess_rec
+   ! Retain the existing public low-level API.
    public :: get_amat_rec_1d, get_damat_rec_1d, get_hess_rec_1d
    public :: get_amat_rec_2d, get_damat_rec_2d, get_hess_rec_2d
    public :: get_rec_weights, get_amat_rec_3d, get_damat_rec_3d, get_hess_rec_3d
+
+   !> Geometry and translations, valid until the next structure update.
+   type :: ewald_data
+      !> Number of active periodic dimensions; zero for nonperiodic structures
+      integer :: ndim = 0
+      !> Length (1D), area (2D), or volume (3D)
+      real(wp) :: measure = 0.0_wp
+      !> Unit wire direction (1D) or slab normal (2D)
+      real(wp) :: axis_vec(3) = 0.0_wp
+      !> Ewald splitting parameter
+      real(wp) :: alpha = 0.0_wp
+      !> Direct and half-space reciprocal lattice translations
+      real(wp), allocatable :: dtrans(:, :), rtrans(:, :)
+   end type ewald_data
+
+   interface get_ewald_setup
+      module procedure get_ewald_setup_parts
+      module procedure get_ewald_setup_data
+   end interface get_ewald_setup
+
+   real(wp), parameter :: zero(3) = 0.0_wp
 
 
 contains
 
 
+!> Prepare all geometry in one concrete cache object.
+subroutine get_ewald_setup_data(mol, wsc, gam, ewald, error, alpha_in, tol_scale)
+   type(structure_type), intent(in) :: mol
+   type(wignerseitz_cell), intent(in) :: wsc
+   real(wp), intent(in) :: gam
+   type(ewald_data), intent(out) :: ewald
+   type(error_type), allocatable, intent(out) :: error
+   real(wp), optional, intent(in) :: alpha_in, tol_scale
+
+   call get_ewald_setup_parts(mol, wsc, gam, ewald%ndim, ewald%measure, &
+      & ewald%axis_vec, ewald%alpha, ewald%dtrans, ewald%rtrans, error, &
+      & alpha_in=alpha_in, tol_scale=tol_scale)
+end subroutine get_ewald_setup_data
+
+
 !> Prepare periodic Ewald geometry, splitting parameter, and converged lattice translations
-subroutine get_ewald_setup(mol, wsc, gam, ndim, measure, axis_vec, alpha, &
+subroutine get_ewald_setup_parts(mol, wsc, gam, ndim, measure, axis_vec, alpha, &
    & dtrans, rtrans, error, alpha_in, tol_scale)
 
    !> Molecular structure data
@@ -142,7 +181,117 @@ subroutine get_ewald_setup(mol, wsc, gam, ndim, measure, axis_vec, alpha, &
    call build_ewald_trans(mask, ndim, measure, red_lat, rec_lat, alpha, gam, &
       & sqrt(rmax2), dtrans, rtrans, error, tol_scale=tol_scale)
 
-end subroutine get_ewald_setup
+end subroutine get_ewald_setup_parts
+
+
+!> Prepare only the reciprocal weights needed for matrix assembly.
+pure subroutine prepare_amat_rec(ewald, weight, rself)
+   type(ewald_data), intent(in) :: ewald
+   real(wp), allocatable, intent(out) :: weight(:)
+   real(wp), intent(out) :: rself
+
+   if (ewald%ndim == 3) then
+      call get_rec_weights(ewald%measure, ewald%alpha, ewald%rtrans, weight=weight)
+      rself = sum(weight)
+   else
+      call get_amat_rec(ewald, zero, weight, rself)
+   end if
+end subroutine prepare_amat_rec
+
+
+!> Prepare only the reciprocal weights needed for derivative assembly.
+pure subroutine prepare_damat_rec(ewald, weight, strain, ds_self)
+   type(ewald_data), intent(in) :: ewald
+   real(wp), allocatable, intent(out) :: weight(:), strain(:, :, :)
+   real(wp), intent(out) :: ds_self(3, 3)
+   real(wp) :: dg(3)
+
+   if (ewald%ndim == 3) then
+      call get_rec_weights(ewald%measure, ewald%alpha, ewald%rtrans, &
+         & weight=weight, strain=strain)
+      ds_self = sum(strain, dim=3)
+   else
+      call get_damat_rec(ewald, zero, weight, strain, dg, ds_self)
+   end if
+end subroutine prepare_damat_rec
+
+
+!> Prepare only the reciprocal tensors needed for Hessian assembly.
+pure subroutine prepare_hess_rec(ewald, hess)
+   type(ewald_data), intent(in) :: ewald
+   real(wp), allocatable, intent(out) :: hess(:, :, :)
+
+   if (ewald%ndim == 3) then
+      call get_rec_weights(ewald%measure, ewald%alpha, ewald%rtrans, hess=hess)
+   end if
+end subroutine prepare_hess_rec
+
+
+!> Reciprocal matrix element. Weight is allocated only for 3D periodicity.
+pure subroutine get_amat_rec(ewald, rij, weight, amat)
+   type(ewald_data), intent(in) :: ewald
+   real(wp), intent(in) :: rij(3)
+   real(wp), allocatable, intent(in) :: weight(:)
+   real(wp), intent(out) :: amat
+
+   select case (ewald%ndim)
+   case (1)
+      call get_amat_rec_1d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
+         & ewald%rtrans, amat)
+   case (2)
+      call get_amat_rec_2d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
+         & ewald%rtrans, amat)
+   case (3)
+      call get_amat_rec_3d(rij, ewald%rtrans, weight, amat)
+   case default
+      amat = 0.0_wp
+   end select
+end subroutine get_amat_rec
+
+
+!> Reciprocal derivatives. Weight and strain are allocated only for 3D.
+pure subroutine get_damat_rec(ewald, rij, weight, strain, dg, ds)
+   type(ewald_data), intent(in) :: ewald
+   real(wp), intent(in) :: rij(3)
+   real(wp), allocatable, intent(in) :: weight(:), strain(:, :, :)
+   real(wp), intent(out) :: dg(3), ds(3, 3)
+
+   select case (ewald%ndim)
+   case (1)
+      call get_damat_rec_1d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
+         & ewald%rtrans, dg, ds)
+   case (2)
+      call get_damat_rec_2d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
+         & ewald%rtrans, dg, ds)
+   case (3)
+      call get_damat_rec_3d(rij, ewald%rtrans, weight, strain, dg, ds)
+   case default
+      dg = 0.0_wp
+      ds = 0.0_wp
+   end select
+end subroutine get_damat_rec
+
+
+!> Reciprocal pair Hessian. Hess is allocated only for 3D periodicity.
+pure subroutine get_hess_rec(ewald, rij, hess, rbox)
+   type(ewald_data), intent(in) :: ewald
+   real(wp), intent(in) :: rij(3)
+   real(wp), allocatable, intent(in) :: hess(:, :, :)
+   real(wp), intent(out) :: rbox(3, 3)
+
+   select case (ewald%ndim)
+   case (1)
+      call get_hess_rec_1d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
+         & ewald%rtrans, rbox)
+   case (2)
+      call get_hess_rec_2d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
+         & ewald%rtrans, rbox)
+   case (3)
+      call get_hess_rec_3d(rij, ewald%rtrans, hess, rbox)
+   case default
+      rbox = 0.0_wp
+   end select
+end subroutine get_hess_rec
 
 
 end module multicharge_ewald

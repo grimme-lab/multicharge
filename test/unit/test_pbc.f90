@@ -1628,13 +1628,13 @@ subroutine test_ewald_setup(error)
 
    select type (raw => c_near%raw)
    type is (eeq_cache)
-      ndir_near = size(raw%dtrans, 2)
-      nrec_near = size(raw%rtrans, 2)
+      ndir_near = size(raw%ewald%dtrans, 2)
+      nrec_near = size(raw%ewald%rtrans, 2)
    end select
    select type (raw => c_far%raw)
    type is (eeq_cache)
-      ndir_far = size(raw%dtrans, 2)
-      nrec_far = size(raw%rtrans, 2)
+      ndir_far = size(raw%ewald%dtrans, 2)
+      nrec_far = size(raw%ewald%rtrans, 2)
    end select
    if (ndir_near /= ndir_far .or. nrec_near /= nrec_far) then
       call test_failed(error, "Perpendicular pair separation inflated 2D Ewald translations")
@@ -1796,8 +1796,7 @@ subroutine check_alpha_invariance(error, mol)
    do ia = 1, size(alphas)
       select type (raw => cache%raw)
       type is (eeq_cache)
-         call get_ewald_setup(mol, raw%wsc, gam_min, raw%ndim, raw%measure, &
-            & raw%axis_vec, raw%alpha, raw%dtrans, raw%rtrans, error, &
+         call get_ewald_setup(mol, raw%wsc, gam_min, raw%ewald, error, &
             & alpha_in=alphas(ia))
          if (allocated(error)) return
       end select
@@ -1915,15 +1914,14 @@ subroutine check_enlarged_cutoff(error, mol, label)
 
    select type (raw => cache%raw)
    type is (eeq_cache)
-      alpha_def = raw%alpha
-      ndir_def = size(raw%dtrans, 2)
-      nrec_def = size(raw%rtrans, 2)
-      call get_ewald_setup(mol, raw%wsc, gam_min, raw%ndim, raw%measure, &
-         & raw%axis_vec, raw%alpha, raw%dtrans, raw%rtrans, error, &
+      alpha_def = raw%ewald%alpha
+      ndir_def = size(raw%ewald%dtrans, 2)
+      nrec_def = size(raw%ewald%rtrans, 2)
+      call get_ewald_setup(mol, raw%wsc, gam_min, raw%ewald, error, &
          & alpha_in=alpha_def, tol_scale=1.0e-4_wp)
       if (allocated(error)) return
-      ndir_big = size(raw%dtrans, 2)
-      nrec_big = size(raw%rtrans, 2)
+      ndir_big = size(raw%ewald%dtrans, 2)
+      nrec_big = size(raw%ewald%rtrans, 2)
    end select
 
    if (ndir_big <= ndir_def .and. nrec_big <= nrec_def) then

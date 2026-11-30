@@ -30,10 +30,9 @@ module multicharge_model_eeq
    use mctc_ncoord, only: new_ncoord, cn_count
    use mctc_wignerseitz, only: new_wignerseitz_cell
    use multicharge_blas, only: gemm
-   use multicharge_ewald, only: get_ewald_setup, get_rec_weights, &
-      & get_amat_rec_1d, get_damat_rec_1d, get_hess_rec_1d, &
-      & get_amat_rec_2d, get_damat_rec_2d, get_hess_rec_2d, &
-      & get_amat_rec_3d, get_damat_rec_3d, get_hess_rec_3d
+   use multicharge_ewald, only: ewald_data, get_ewald_setup, &
+      & prepare_amat_rec, prepare_damat_rec, prepare_hess_rec, &
+      & get_amat_rec, get_damat_rec, get_hess_rec
    use multicharge_model_cache, only: cache_container, model_cache
    use multicharge_model_hessian, only: coulomb_kernel, radial_hessian, &
       & add_pair_hessian, add_pair_block
@@ -46,25 +45,8 @@ module multicharge_model_eeq
 
    !> Cache for the electronegativity equilibration model
    type, extends(model_cache), public :: eeq_cache
-
-      !> Number of active periodic dimensions (1, 2, or 3)
-      integer :: ndim = 0
-
-      !> Generalized cell measure: length (1D), area (2D), or volume (3D)
-      real(wp) :: measure = 0.0_wp
-
-      !> Unit wire direction (1D) or unit slab normal (2D)
-      real(wp) :: axis_vec(3) = 0.0_wp
-
-      !> Ewald splitting parameter
-      real(wp) :: alpha = 0.0_wp
-
-      !> Direct-space lattice translations of the Ewald sum (3, ndir)
-      real(wp), allocatable :: dtrans(:, :)
-
-      !> Half-space reciprocal lattice vectors of the Ewald sum (3, nrec)
-      real(wp), allocatable :: rtrans(:, :)
-
+      !> Geometry and lattice translations for periodic Ewald summation
+      type(ewald_data) :: ewald
    end type eeq_cache
 
 
@@ -212,16 +194,10 @@ subroutine update(self, mol, error, cache, cn, qloc, dcndr, dcndL, dqlocdr, dqlo
       call new_wignerseitz_cell(ptr%wsc, mol, error)
       if (allocated(error)) return
 
-      call get_ewald_setup(mol, ptr%wsc, get_gam_min(self), ptr%ndim, &
-         & ptr%measure, ptr%axis_vec, ptr%alpha, ptr%dtrans, ptr%rtrans, error)
+      call get_ewald_setup(mol, ptr%wsc, get_gam_min(self), ptr%ewald, error)
       if (allocated(error)) return
    else
-      ptr%ndim = 0
-      ptr%measure = 0.0_wp
-      ptr%axis_vec(:) = 0.0_wp
-      ptr%alpha = 0.0_wp
-      if (allocated(ptr%dtrans)) deallocate(ptr%dtrans)
-      if (allocated(ptr%rtrans)) deallocate(ptr%rtrans)
+      ptr%ewald = ewald_data()
    end if
 
 end subroutine update
@@ -407,19 +383,7 @@ subroutine get_amat_pbc(self, mol, ptr, amat)
    real(wp) :: rij(3), vec(3), gam, wsw, dtmp, rtmp, rself, tmp
    real(wp), allocatable :: rec_weight(:)
 
-   select case (ptr%ndim)
-   case (1)
-      call get_amat_rec_1d(zero, ptr%alpha, ptr%measure, ptr%axis_vec, &
-         & ptr%rtrans, rself)
-   case (2)
-      call get_amat_rec_2d(zero, ptr%alpha, ptr%measure, ptr%axis_vec, &
-         & ptr%rtrans, rself)
-   case (3)
-      call get_rec_weights(ptr%measure, ptr%alpha, ptr%rtrans, weight=rec_weight)
-      rself = sum(rec_weight)
-   case default
-      rself = 0.0_wp
-   end select
+   call prepare_amat_rec(ptr%ewald, rec_weight, rself)
 
    ! Every matrix element belongs to one pair; no thread-local matrix is needed.
    npair = mol%nat * (mol%nat + 1) / 2
@@ -434,8 +398,8 @@ subroutine get_amat_pbc(self, mol, ptr, amat)
       jzp = mol%id(jat)
       gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
       if (iat == jat) then
-         call get_amat_dir(zero, gam, ptr%alpha, ptr%dtrans, dtmp)
-         tmp = dtmp + rself - 2.0_wp * ptr%alpha / sqrtpi &
+         call get_amat_dir(zero, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dtmp)
+         tmp = dtmp + rself - 2.0_wp * ptr%ewald%alpha / sqrtpi &
             & + (self%eta(izp) + sqrt2pi / self%rad(izp))
       else
          rij = mol%xyz(:, jat) - mol%xyz(:, iat)
@@ -443,19 +407,8 @@ subroutine get_amat_pbc(self, mol, ptr, amat)
          tmp = 0.0_wp
          do img = 1, ptr%wsc%nimg(jat, iat)
             vec = rij + ptr%wsc%trans(:, ptr%wsc%tridx(img, jat, iat))
-            call get_amat_dir(vec, gam, ptr%alpha, ptr%dtrans, dtmp)
-            select case (ptr%ndim)
-            case (1)
-               call get_amat_rec_1d(vec, ptr%alpha, ptr%measure, ptr%axis_vec, &
-                  & ptr%rtrans, rtmp)
-            case (2)
-               call get_amat_rec_2d(vec, ptr%alpha, ptr%measure, ptr%axis_vec, &
-                  & ptr%rtrans, rtmp)
-            case (3)
-               call get_amat_rec_3d(vec, ptr%rtrans, rec_weight, rtmp)
-            case default
-               rtmp = 0.0_wp
-            end select
+            call get_amat_dir(vec, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dtmp)
+            call get_amat_rec(ptr%ewald, vec, rec_weight, rtmp)
             tmp = tmp + dtmp + rtmp
          end do
          tmp = tmp * wsw
@@ -639,20 +592,7 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
    real(wp) :: dg(3), ds(3, 3), dgd(3), dsd(3, 3), dgr(3), dsr(3, 3)
    real(wp), allocatable :: rec_weight(:), rec_strain(:, :, :)
 
-   select case (ptr%ndim)
-   case (1)
-      call get_damat_rec_1d(zero, ptr%alpha, ptr%measure, ptr%axis_vec, &
-         & ptr%rtrans, dgr, ds_self)
-   case (2)
-      call get_damat_rec_2d(zero, ptr%alpha, ptr%measure, ptr%axis_vec, &
-         & ptr%rtrans, dgr, ds_self)
-   case (3)
-      call get_rec_weights(ptr%measure, ptr%alpha, ptr%rtrans, &
-         & weight=rec_weight, strain=rec_strain)
-      ds_self = sum(rec_strain, dim=3)
-   case default
-      ds_self = 0.0_wp
-   end select
+   call prepare_damat_rec(ptr%ewald, rec_weight, rec_strain, ds_self)
 
    atrace(:, :) = 0.0_wp
    dadL(:, :, :) = 0.0_wp
@@ -679,7 +619,7 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
       gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
       if (iat == jat) then
          ! Self-images only strain the cell, they do not move the atom
-         call get_damat_dir(zero, gam, ptr%alpha, ptr%dtrans, dgd, dsd)
+         call get_damat_dir(zero, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dgd, dsd)
          dadL(:, :, iat) = dadL(:, :, iat) + (dsd + ds_self) * qvec(iat)
       else
          rij = mol%xyz(:, jat) - mol%xyz(:, iat)
@@ -688,21 +628,8 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
          ds(:, :) = 0.0_wp
          do img = 1, ptr%wsc%nimg(jat, iat)
             vec = rij + ptr%wsc%trans(:, ptr%wsc%tridx(img, jat, iat))
-            call get_damat_dir(vec, gam, ptr%alpha, ptr%dtrans, dgd, dsd)
-            select case (ptr%ndim)
-            case (1)
-               call get_damat_rec_1d(vec, ptr%alpha, ptr%measure, ptr%axis_vec, &
-                  & ptr%rtrans, dgr, dsr)
-            case (2)
-               call get_damat_rec_2d(vec, ptr%alpha, ptr%measure, ptr%axis_vec, &
-                  & ptr%rtrans, dgr, dsr)
-            case (3)
-               call get_damat_rec_3d(vec, ptr%rtrans, rec_weight, rec_strain, &
-                  & dgr, dsr)
-            case default
-               dgr = 0.0_wp
-               dsr = 0.0_wp
-            end select
+            call get_damat_dir(vec, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dgd, dsd)
+            call get_damat_rec(ptr%ewald, vec, rec_weight, rec_strain, dgr, dsr)
             dg = dg + dgd + dgr
             ds = ds + dsd + dsr
          end do
@@ -924,9 +851,7 @@ subroutine add_coulomb_hessian_pbc(self, mol, ptr, qvec, adj, hessian, diagonal)
    real(wp) :: rij(3), vec(3), box(3, 3), dbox(3, 3), rbox(3, 3), gam, weight, wsw
    real(wp), allocatable :: rec_hess(:, :, :)
 
-   if (ptr%ndim == 3) then
-      call get_rec_weights(ptr%measure, ptr%alpha, ptr%rtrans, hess=rec_hess)
-   end if
+   call prepare_hess_rec(ptr%ewald, rec_hess)
 
    ! Each pair owns its off-diagonal blocks. Only the diagonal blocks are
    ! reduced, avoiding a full (3N, 3N) Hessian copy for every OpenMP thread.
@@ -950,19 +875,8 @@ subroutine add_coulomb_hessian_pbc(self, mol, ptr, qvec, adj, hessian, diagonal)
       box = 0.0_wp
       do img = 1, ptr%wsc%nimg(jat, iat)
          vec = rij + ptr%wsc%trans(:, ptr%wsc%tridx(img, jat, iat))
-         call get_hess_dir(vec, gam, ptr%alpha, ptr%dtrans, dbox)
-         select case (ptr%ndim)
-         case (1)
-            call get_hess_rec_1d(vec, ptr%alpha, ptr%measure, ptr%axis_vec, &
-               & ptr%rtrans, rbox)
-         case (2)
-            call get_hess_rec_2d(vec, ptr%alpha, ptr%measure, ptr%axis_vec, &
-               & ptr%rtrans, rbox)
-         case (3)
-            call get_hess_rec_3d(vec, ptr%rtrans, rec_hess, rbox)
-         case default
-            rbox = 0.0_wp
-         end select
+         call get_hess_dir(vec, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dbox)
+         call get_hess_rec(ptr%ewald, vec, rec_hess, rbox)
          box = box + dbox + rbox
       end do
       call add_pair_block(iat, jat, (weight * wsw) * box, hessian, diagonal)
