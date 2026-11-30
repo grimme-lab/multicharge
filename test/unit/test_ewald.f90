@@ -27,9 +27,11 @@ module test_ewald
    use multicharge_ewald_special, only : erfc_exp_2d, expint_e1, fast_f012_1d, &
       & fast_k012_1d
    use multicharge_model, only : mchrg_model_type
-   use multicharge_model_cache, only : cache_container
-   use multicharge_model_eeq, only : eeq_cache
+   use multicharge_model_cache, only : mchrg_cache
    use multicharge_param, only : new_eeq2019_model
+   use multicharge_solver, only : new_mchrg_solver
+   use multicharge_solver_direct, only : direct_input
+   use multicharge_solver_type, only : mchrg_solver_type, mchrg_solver_input
    implicit none
    private
 
@@ -91,7 +93,7 @@ subroutine test_setup(error)
    type(error_type), allocatable :: expected
    type(structure_type) :: mol_near, mol_far
    class(mchrg_model_type), allocatable :: model
-   type(cache_container) :: c_near, c_far
+   type(mchrg_cache) :: c_near, c_far
    real(wp), allocatable :: dtrans(:, :), rtrans(:, :)
    real(wp) :: lat_deg(3, 3), xyz_2(3, 2), q(2)
    real(wp) :: a_1, a_3, a_1d, a_2d
@@ -146,22 +148,14 @@ subroutine test_setup(error)
    call get_charges(model, mol_far, error, q, cache=c_far)
    if (allocated(error)) return
 
-   select type (raw => c_near%raw)
-   type is (eeq_cache)
+   associate (raw => c_near)
       ndir_near = size(raw%ewald%dtrans, 2)
       nrec_near = size(raw%ewald%rtrans, 2)
-   class default
-      call test_failed(error, "Unexpected cache type for near slab")
-      return
-   end select
-   select type (raw => c_far%raw)
-   type is (eeq_cache)
+   end associate
+   associate (raw => c_far)
       ndir_far = size(raw%ewald%dtrans, 2)
       nrec_far = size(raw%ewald%rtrans, 2)
-   class default
-      call test_failed(error, "Unexpected cache type for far slab")
-      return
-   end select
+   end associate
    if (ndir_near /= ndir_far .or. nrec_near /= nrec_far) then
       call test_failed(error, "Perpendicular pair separation inflated 2D Ewald translations")
       return
@@ -356,7 +350,7 @@ subroutine check_alpha_invariance(error, mol, label)
    real(wp), parameter :: adj(4) = [-0.40_wp, 0.25_wp, 0.15_wp, 0.0_wp]
 
    class(mchrg_model_type), allocatable :: model
-   type(cache_container) :: cache
+   type(mchrg_cache) :: cache
    real(wp) :: amat_ref(4, 4), amat_cur(4, 4)
    real(wp) :: dadr_ref(3, 3, 4), dadL_ref(3, 3, 4), atrace_ref(3, 3)
    real(wp) :: dadr_cur(3, 3, 4), dadL_cur(3, 3, 4), atrace_cur(3, 3)
@@ -371,8 +365,7 @@ subroutine check_alpha_invariance(error, mol, label)
    gam_min = 1.0_wp / (sqrt(2.0_wp) * maxval(model%rad))
 
    rmax = 0.0_wp
-   select type (raw => cache%raw)
-   type is (eeq_cache)
+   associate (raw => cache)
       do iat = 1, nat
          do jat = 1, iat
             do img = 1, raw%wsc%nimg(jat, iat)
@@ -382,15 +375,11 @@ subroutine check_alpha_invariance(error, mol, label)
             end do
          end do
       end do
-   class default
-      call test_failed(error, label // ": unexpected cache type")
-      return
-   end select
+   end associate
 
    bg_shift = 0.0_wp
    do ia = 1, size(alphas)
-      select type (raw => cache%raw)
-      type is (eeq_cache)
+      associate (raw => cache)
          raw%ewald%alpha = alphas(ia)
          call get_ewald_trans(mol%periodic, mol%lattice, alphas(ia), gam_min, &
             & rmax, raw%ewald%dtrans, raw%ewald%rtrans, error)
@@ -400,7 +389,7 @@ subroutine check_alpha_invariance(error, mol, label)
          else
             bg_shift = 0.0_wp
          end if
-      end select
+      end associate
 
       call eval_ewald_terms(model, mol, cache, qvec, adj, amat_cur, dadr_cur, &
          & dadL_cur, atrace_cur, hess_cur, error)
@@ -498,7 +487,7 @@ subroutine check_enlarged_cutoff(error, mol, qvec, adj, label)
    real(wp), parameter :: gt_tol = 1.0e-12_wp
 
    class(mchrg_model_type), allocatable :: model
-   type(cache_container) :: cache
+   type(mchrg_cache) :: cache
    real(wp), allocatable :: all_g(:, :)
    logical, allocatable :: keep(:)
    real(wp), allocatable :: amat_def(:, :), amat_big(:, :)
@@ -521,8 +510,7 @@ subroutine check_enlarged_cutoff(error, mol, qvec, adj, label)
       & dadL_def, atrace_def, hess_def, error)
    if (allocated(error)) return
 
-   select type (raw => cache%raw)
-   type is (eeq_cache)
+   associate (raw => cache)
       ndir_def = size(raw%ewald%dtrans, 2)
       nrec_def = size(raw%ewald%rtrans, 2)
       rcut_big = 2.0_wp * maxval(norm2(raw%ewald%dtrans, dim=1))
@@ -548,10 +536,7 @@ subroutine check_enlarged_cutoff(error, mol, qvec, adj, label)
       raw%ewald%rtrans = all_g(:, pack([(itr, itr = 1, size(all_g, 2))], keep))
       ndir_big = size(raw%ewald%dtrans, 2)
       nrec_big = size(raw%ewald%rtrans, 2)
-   class default
-      call test_failed(error, label // ": unexpected cache type")
-      return
-   end select
+   end associate
 
    if (ndir_big <= ndir_def .and. nrec_big <= nrec_def) then
       call test_failed(error, label // ": enlarged cutoff did not add lattice vectors")
@@ -710,10 +695,14 @@ subroutine eval_equiv_cell(model, mol, weights, energy, grad, sigma, qvec, &
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   type(cache_container) :: cache
+   type(mchrg_cache) :: cache
+   class(mchrg_solver_type), allocatable :: solver
+   class(mchrg_solver_input), allocatable :: solver_input
    real(wp), allocatable :: trans(:, :)
-   real(wp) :: cn(3), qloc(3), dcndr(3, 3, 3), dcndL(3, 3, 3)
-   real(wp) :: dqlr(3, 3, 3), dqlL(3, 3, 3)
+
+   allocate(direct_input :: solver_input)
+   call new_mchrg_solver(solver, solver_input, error)
+   if (allocated(error)) return
 
    call get_lattice_points(mol%periodic, mol%lattice, model%ncoord%cutoff, &
       & trans, error)
@@ -722,12 +711,14 @@ subroutine eval_equiv_cell(model, mol, weights, energy, grad, sigma, qvec, &
    energy = 0.0_wp
    grad = 0.0_wp
    sigma = 0.0_wp
-   call model%ncoord%get_coordination_number(mol, trans, cn, dcndr, dcndL)
-   call model%local_charge(mol, trans, qloc, dqlr, dqlL)
-   call model%solve(mol, error, cn, qloc, dcndr, dcndL, dqlr, dqlL, &
-      & energy=energy, gradient=grad, sigma=sigma, qvec=qvec, &
-      & dqdr=dqdr, dqdL=dqdL, response=cache)
+   call model%update(mol, error, cache, trans, grad=.true.)
    if (allocated(error)) return
+   call model%solve(mol, solver, cache, error, &
+      & energy=energy, gradient=grad, sigma=sigma, qvec=qvec, &
+      & dqdr=dqdr, dqdL=dqdL)
+   if (allocated(error)) return
+   ! The charge Hessian needs the Cartesian response in the cache
+   cache%dqdr = dqdr
 
    hess = 0.0_wp
    call add_charge_hessian(model, mol, error, weights, hess, cache)
@@ -745,7 +736,7 @@ subroutine prepare_ewald_cache(mol, model, cache, qvec, error)
    class(mchrg_model_type), allocatable, intent(out) :: model
 
    !> Populated model cache with Ewald setup and trial charges
-   type(cache_container), intent(out) :: cache
+   type(mchrg_cache), intent(out) :: cache
 
    !> Trial charge vector (nat + 1)
    real(wp), intent(in) :: qvec(:)
@@ -753,7 +744,7 @@ subroutine prepare_ewald_cache(mol, model, cache, qvec, error)
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   real(wp), allocatable :: trans(:, :), cn(:), qloc(:), dcndr(:, :, :), dcndL(:, :, :)
+   real(wp), allocatable :: trans(:, :)
 
    call new_eeq2019_model(mol, model, error)
    if (allocated(error)) return
@@ -762,14 +753,11 @@ subroutine prepare_ewald_cache(mol, model, cache, qvec, error)
       & trans, error)
    if (allocated(error)) return
 
-   allocate(cn(mol%nat), qloc(mol%nat), dcndr(3, mol%nat, mol%nat), &
-      & dcndL(3, 3, mol%nat))
-   call model%ncoord%get_coordination_number(mol, trans, cn, dcndr, dcndL)
-   call model%local_charge(mol, trans, qloc)
-   call model%update(mol, error, cache, cn, qloc, dcndr, dcndL)
+   call model%update(mol, error, cache, trans, grad=.true.)
    if (allocated(error)) return
 
-   allocate(cache%qvec(size(qvec)), source=qvec)
+   ! The model Hessian reads the trial charges from the solution vector
+   cache%vrhs = qvec
 
 end subroutine prepare_ewald_cache
 
@@ -785,7 +773,7 @@ subroutine eval_ewald_terms(model, mol, cache, qvec, adj, amat, dadr, dadL, &
    type(structure_type), intent(in) :: mol
 
    !> Prepared model cache containing Ewald state
-   type(cache_container), intent(inout) :: cache
+   type(mchrg_cache), intent(inout) :: cache
 
    !> Trial charge vector (nat + 1)
    real(wp), intent(in) :: qvec(:)
@@ -811,8 +799,14 @@ subroutine eval_ewald_terms(model, mol, cache, qvec, adj, amat, dadr, dadL, &
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   call model%get_coulomb_matrix(mol, cache, amat)
-   call model%get_coulomb_derivs(mol, cache, qvec, dadr, dadL, atrace)
+   integer :: ndim
+
+   ndim = mol%nat + 1
+   call model%get_coulomb_matrix(mol, ndim, cache)
+   amat = cache%amat
+   ! The trace term is folded into the diagonal blocks of dadr
+   call model%get_coulomb_derivs(mol, ndim, cache, qvec, dadr, dadL)
+   atrace = 0.0_wp
    hess = 0.0_wp
    call model%add_model_hessian(mol, error, cache, adj, hess)
 
