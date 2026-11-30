@@ -14,7 +14,7 @@
 ! limitations under the License.
 
 module test_pbc
-   use mctc_cutoff, only: get_lattice_points
+   use mctc_cutoff, only: get_inverse_metric, get_lattice_points
    use mctc_env, only: wp
    use mctc_env_testing, only: new_unittest, unittest_type, error_type, &
       & test_failed
@@ -23,7 +23,7 @@ module test_pbc
    use mctc_io_structure, only: structure_type, new
    use mstore, only: get_structure
    use multicharge, only: get_charges, add_charge_hessian
-   use multicharge_ewald, only: get_alpha, get_ewald_setup
+   use multicharge_ewald, only: get_alpha
    use multicharge_ewald_cutoff, only: get_ewald_trans
    use multicharge_ewald_special, only: erfc_exp_2d, expint_e1, fast_f012_1d, &
       & fast_k012_1d
@@ -1570,7 +1570,7 @@ subroutine test_ewald_setup(error)
    class(mchrg_model_type), allocatable :: model
    type(cache_container) :: c_near, c_far
    real(wp), allocatable :: dtrans(:, :), rtrans(:, :)
-   real(wp) :: lat_deg(3, 3), lat_empty(0, 0), xyz_2(3, 2), q(2)
+   real(wp) :: lat_deg(3, 3), xyz_2(3, 2), q(2)
    real(wp) :: a_def, a_1, a_3, a_1d, a_2d
    integer :: ndir_near, nrec_near, ndir_far, nrec_far
 
@@ -1676,15 +1676,6 @@ subroutine test_ewald_setup(error)
       return
    end if
 
-   ! Undersized lattice array
-   deallocate(expected)
-   call get_ewald_trans(lat_empty, 0.25_wp, 0.2_wp, 0.0_wp, dtrans, rtrans, expected, &
-      & periodic=[.true., .true., .true.])
-   if (.not. allocated(expected)) then
-      call test_failed(error, "get_ewald_trans did not reject empty lattice")
-      return
-   end if
-
    ! Invalid cutoff parameters and reciprocal-box integer overflow
    deallocate(expected)
    call get_ewald_trans(lat_ref, -0.2_wp, 0.2_wp, 0.0_wp, dtrans, rtrans, expected)
@@ -1767,12 +1758,12 @@ subroutine check_alpha_invariance(error, mol)
    class(mchrg_model_type), allocatable :: model
    type(cache_container) :: cache
    real(wp), allocatable :: trans(:, :)
-   real(wp) :: cn(3), qloc(3), gam_min
+   real(wp) :: cn(3), qloc(3), gam_min, rmax, vec(3)
    real(wp) :: amat_ref(4, 4), amat_cur(4, 4)
    real(wp) :: dadr_ref(3, 3, 4), dadL_ref(3, 3, 4), atrace_ref(3, 3)
    real(wp) :: dadr_cur(3, 3, 4), dadL_cur(3, 3, 4), atrace_cur(3, 3)
    real(wp) :: hess_ref(9, 9), hess_cur(9, 9)
-   integer :: ia
+   integer :: ia, iat, jat, img
 
    call new_eeq2019_model(mol, model, error)
    if (allocated(error)) return
@@ -1788,16 +1779,27 @@ subroutine check_alpha_invariance(error, mol)
    if (allocated(error)) return
 
    allocate(cache%qvec(4), source=qvec)
+   rmax = 0.0_wp
    select type (raw => cache%raw)
    type is (eeq_cache)
       allocate(raw%dcndr(3, 3, 3), source=0.0_wp)
+      do iat = 1, mol%nat
+         do jat = 1, mol%nat
+            do img = 1, raw%wsc%nimg(jat, iat)
+               vec = mol%xyz(:, jat) - mol%xyz(:, iat) &
+                  & + raw%wsc%trans(:, raw%wsc%tridx(img, jat, iat))
+               rmax = max(rmax, norm2(vec))
+            end do
+         end do
+      end do
    end select
 
    do ia = 1, size(alphas)
       select type (raw => cache%raw)
       type is (eeq_cache)
-         call get_ewald_setup(mol, raw%wsc, gam_min, raw%ewald, error, &
-            & alpha_in=alphas(ia))
+         raw%ewald%alpha = alphas(ia)
+         call get_ewald_trans(mol%lattice, alphas(ia), gam_min, rmax, &
+            & raw%ewald%dtrans, raw%ewald%rtrans, error, mol%periodic)
          if (allocated(error)) return
       end select
 
@@ -1868,7 +1870,7 @@ subroutine test_ewald_cutoff_convergence(error)
 end subroutine test_ewald_cutoff_convergence
 
 
-!> Compare default machine-epsilon Ewald cutoffs against enlarged (1e-4 * eps) cutoffs
+!> Compare default machine-epsilon Ewald cutoffs against 2x-radius direct/reciprocal cutoffs
 subroutine check_enlarged_cutoff(error, mol, label)
 
    !> Error handling
@@ -1882,20 +1884,21 @@ subroutine check_enlarged_cutoff(error, mol, label)
 
    real(wp), parameter :: qvec(5) = [0.42_wp, -0.61_wp, 0.33_wp, -0.14_wp, 0.0_wp]
    real(wp), parameter :: adj(5) = [-0.30_wp, 0.50_wp, -0.45_wp, 0.25_wp, 0.0_wp]
+   real(wp), parameter :: gt_tol = 1.0e-12_wp
 
    class(mchrg_model_type), allocatable :: model
    type(cache_container) :: cache
-   real(wp), allocatable :: trans(:, :)
-   real(wp) :: cn(4), qloc(4), dcndr(3, 4, 4), dcndL(3, 3, 4), gam_min, alpha_def
+   real(wp), allocatable :: trans(:, :), all_g(:, :)
+   logical, allocatable :: keep(:)
+   real(wp) :: cn(4), qloc(4), dcndr(3, 4, 4), dcndL(3, 3, 4)
+   real(wp) :: lat_act(3, 3), ginv(3, 3), rec_lat(3, 3), rcut_big, gcut_big, g(3)
    real(wp) :: amat_def(5, 5), amat_big(5, 5)
    real(wp) :: dadr_def(3, 4, 5), dadL_def(3, 3, 5), atrace_def(3, 4), hess_def(12, 12)
    real(wp) :: dadr_big(3, 4, 5), dadL_big(3, 3, 5), atrace_big(3, 4), hess_big(12, 12)
-   integer :: ndir_def, nrec_def, ndir_big, nrec_big
+   integer :: ndir_def, nrec_def, ndir_big, nrec_big, itr
 
    call new_eeq2019_model(mol, model, error)
    if (allocated(error)) return
-
-   gam_min = 1.0_wp / (sqrt(2.0_wp) * maxval(model%rad))
 
    call get_lattice_points(mol%periodic, mol%lattice, model%ncoord%cutoff, trans, error)
    if (allocated(error)) return
@@ -1914,12 +1917,29 @@ subroutine check_enlarged_cutoff(error, mol, label)
 
    select type (raw => cache%raw)
    type is (eeq_cache)
-      alpha_def = raw%ewald%alpha
       ndir_def = size(raw%ewald%dtrans, 2)
       nrec_def = size(raw%ewald%rtrans, 2)
-      call get_ewald_setup(mol, raw%wsc, gam_min, raw%ewald, error, &
-         & alpha_in=alpha_def, tol_scale=1.0e-4_wp)
+      rcut_big = 2.0_wp * maxval(norm2(raw%ewald%dtrans, dim=1))
+      gcut_big = 2.0_wp * maxval(norm2(raw%ewald%rtrans, dim=1))
+
+      call get_lattice_points(mol%periodic, mol%lattice, rcut_big, &
+         & raw%ewald%dtrans, error)
       if (allocated(error)) return
+
+      call get_inverse_metric(mol%periodic, mol%lattice, lat_act, ginv, error)
+      if (allocated(error)) return
+
+      rec_lat = 2.0_wp * pi * matmul(lat_act, ginv)
+      call get_lattice_points(mol%periodic, rec_lat, gcut_big, all_g, error)
+      if (allocated(error)) return
+
+      allocate(keep(size(all_g, 2)))
+      do itr = 1, size(all_g, 2)
+         g = all_g(:, itr)
+         keep(itr) = g(1) > gt_tol .or. (abs(g(1)) <= gt_tol .and. (g(2) > gt_tol &
+            & .or. (abs(g(2)) <= gt_tol .and. g(3) > gt_tol)))
+      end do
+      raw%ewald%rtrans = all_g(:, pack([(itr, itr = 1, size(all_g, 2))], keep))
       ndir_big = size(raw%ewald%dtrans, 2)
       nrec_big = size(raw%ewald%rtrans, 2)
    end select

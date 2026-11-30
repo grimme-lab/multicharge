@@ -46,32 +46,32 @@ module multicharge_ewald
    implicit none
    private
 
-   public :: get_alpha, get_ewald_setup, ewald_data
+   public :: ewald_data, get_alpha, get_ewald_setup
    public :: prepare_amat_rec, prepare_damat_rec, prepare_hess_rec
    public :: get_amat_rec, get_damat_rec, get_hess_rec
-   ! Retain the existing public low-level API.
-   public :: get_amat_rec_1d, get_damat_rec_1d, get_hess_rec_1d
-   public :: get_amat_rec_2d, get_damat_rec_2d, get_hess_rec_2d
-   public :: get_rec_weights, get_amat_rec_3d, get_damat_rec_3d, get_hess_rec_3d
 
    !> Geometry and translations, valid until the next structure update.
    type :: ewald_data
+
       !> Number of active periodic dimensions; zero for nonperiodic structures
       integer :: ndim = 0
+
       !> Length (1D), area (2D), or volume (3D)
       real(wp) :: measure = 0.0_wp
+
       !> Unit wire direction (1D) or slab normal (2D)
       real(wp) :: axis_vec(3) = 0.0_wp
+
       !> Ewald splitting parameter
       real(wp) :: alpha = 0.0_wp
-      !> Direct and half-space reciprocal lattice translations
-      real(wp), allocatable :: dtrans(:, :), rtrans(:, :)
-   end type ewald_data
 
-   interface get_ewald_setup
-      module procedure get_ewald_setup_parts
-      module procedure get_ewald_setup_data
-   end interface get_ewald_setup
+      !> Direct-space lattice translations
+      real(wp), allocatable :: dtrans(:, :)
+
+      !> Half-space reciprocal lattice vectors
+      real(wp), allocatable :: rtrans(:, :)
+
+   end type ewald_data
 
    real(wp), parameter :: zero(3) = 0.0_wp
 
@@ -79,24 +79,8 @@ module multicharge_ewald
 contains
 
 
-!> Prepare all geometry in one concrete cache object.
-subroutine get_ewald_setup_data(mol, wsc, gam, ewald, error, alpha_in, tol_scale)
-   type(structure_type), intent(in) :: mol
-   type(wignerseitz_cell), intent(in) :: wsc
-   real(wp), intent(in) :: gam
-   type(ewald_data), intent(out) :: ewald
-   type(error_type), allocatable, intent(out) :: error
-   real(wp), optional, intent(in) :: alpha_in, tol_scale
-
-   call get_ewald_setup_parts(mol, wsc, gam, ewald%ndim, ewald%measure, &
-      & ewald%axis_vec, ewald%alpha, ewald%dtrans, ewald%rtrans, error, &
-      & alpha_in=alpha_in, tol_scale=tol_scale)
-end subroutine get_ewald_setup_data
-
-
 !> Prepare periodic Ewald geometry, splitting parameter, and converged lattice translations
-subroutine get_ewald_setup_parts(mol, wsc, gam, ndim, measure, axis_vec, alpha, &
-   & dtrans, rtrans, error, alpha_in, tol_scale)
+subroutine get_ewald_setup(mol, wsc, gam, ewald, error)
 
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
@@ -107,67 +91,39 @@ subroutine get_ewald_setup_parts(mol, wsc, gam, ndim, measure, axis_vec, alpha, 
    !> Smallest Gaussian charge exponent of all pairs
    real(wp), intent(in) :: gam
 
-   !> Number of active periodic dimensions (1, 2, or 3)
-   integer, intent(out) :: ndim
-
-   !> Generalized cell measure: length (1D), area (2D), or volume (3D)
-   real(wp), intent(out) :: measure
-
-   !> Unit wire direction (1D) or unit slab normal (2D); zero in 3D
-   real(wp), intent(out) :: axis_vec(3)
-
-   !> Ewald splitting parameter
-   real(wp), intent(out) :: alpha
-
-   !> Direct-space lattice translations (3, ndir)
-   real(wp), allocatable, intent(out) :: dtrans(:, :)
-
-   !> Half-space reciprocal lattice vectors (3, nrec)
-   real(wp), allocatable, intent(out) :: rtrans(:, :)
+   !> Prepared periodic Ewald geometry and lattice translations
+   type(ewald_data), intent(out) :: ewald
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   !> Optional explicit Ewald splitting parameter override
-   real(wp), intent(in), optional :: alpha_in
-
-   !> Optional multiplicative scale on the per-term cutoff tolerance
-   real(wp), intent(in), optional :: tol_scale
-
-   logical :: mask(3), has_alpha_in
+   logical :: mask(3)
    integer :: iat, jat, img
-   real(wp) :: red_lat(3, 3), rec_lat(3, 3), vec(3), v_par(3), r2, rmax2, alpha_override
+   real(wp) :: red_lat(3, 3), rec_lat(3, 3), vec(3), v_par(3), r2, rmax2
 
-   has_alpha_in = present(alpha_in)
-   if (has_alpha_in) alpha_override = alpha_in
-   alpha = 0.0_wp
-   call get_ewald_geometry(mol%lattice, mask, ndim, measure, axis_vec, &
-      & red_lat, rec_lat, error, mol%periodic)
+   call get_ewald_geometry(mol%lattice, mask, ewald%ndim, ewald%measure, &
+      & ewald%axis_vec, red_lat, rec_lat, error, mol%periodic)
    if (allocated(error)) return
 
-   if (has_alpha_in) then
-      alpha = alpha_override
-   else
-      alpha = compute_alpha(ndim, measure)
-   end if
+   ewald%alpha = compute_alpha(ewald%ndim, ewald%measure)
 
    ! Longest pair displacement projected onto the periodic subspace.
    ! Perpendicular separation is orthogonal to every lattice translation T,
    ! so |v + T| <= rcut implies |T| <= rcut + |v_par|.
    rmax2 = 0.0_wp
    !$omp parallel do default(none) schedule(runtime) &
-   !$omp shared(mol, wsc, ndim, axis_vec) private(iat, jat, img, vec, v_par, r2) &
+   !$omp shared(mol, wsc, ewald) private(iat, jat, img, vec, v_par, r2) &
    !$omp reduction(max:rmax2)
    do iat = 1, mol%nat
       do jat = 1, mol%nat
          do img = 1, wsc%nimg(jat, iat)
             vec = mol%xyz(:, jat) - mol%xyz(:, iat) &
                & + wsc%trans(:, wsc%tridx(img, jat, iat))
-            select case (ndim)
+            select case (ewald%ndim)
             case (1)
-               r2 = dot_product(vec, axis_vec)**2
+               r2 = dot_product(vec, ewald%axis_vec)**2
             case (2)
-               v_par = vec - dot_product(vec, axis_vec) * axis_vec
+               v_par = vec - dot_product(vec, ewald%axis_vec) * ewald%axis_vec
                r2 = dot_product(v_par, v_par)
             case default
                r2 = dot_product(vec, vec)
@@ -178,10 +134,10 @@ subroutine get_ewald_setup_parts(mol, wsc, gam, ndim, measure, axis_vec, alpha, 
    end do
    !$omp end parallel do
 
-   call build_ewald_trans(mask, ndim, measure, red_lat, rec_lat, alpha, gam, &
-      & sqrt(rmax2), dtrans, rtrans, error, tol_scale=tol_scale)
+   call build_ewald_trans(mask, ewald%ndim, ewald%measure, red_lat, rec_lat, &
+      & ewald%alpha, gam, sqrt(rmax2), ewald%dtrans, ewald%rtrans, error)
 
-end subroutine get_ewald_setup_parts
+end subroutine get_ewald_setup
 
 
 !> Prepare only the reciprocal weights needed for matrix assembly.

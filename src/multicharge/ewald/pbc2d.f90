@@ -71,8 +71,6 @@ pure subroutine get_amat_rec_2d(rij, alpha, area, n_hat, trans, amat)
    do itr = 1, size(trans, 2)
       g_vec = trans(:, itr)
       g2 = dot_product(g_vec, g_vec)
-      if (g2 <= tiny(1.0_wp)) cycle
-
       g_norm = sqrt(g2)
       gv = dot_product(rij, g_vec)
       ep = erfc_exp_2d(g_norm, +z, alpha)
@@ -133,8 +131,6 @@ pure subroutine get_damat_rec_2d(rij, alpha, area, n_hat, trans, dg, ds)
    do itr = 1, size(trans, 2)
       g_vec = trans(:, itr)
       g2 = dot_product(g_vec, g_vec)
-      if (g2 <= tiny(1.0_wp)) cycle
-
       g_norm = sqrt(g2)
       inv_g = 1.0_wp / g_norm
       gv = dot_product(rij, g_vec)
@@ -203,8 +199,6 @@ pure subroutine get_hess_rec_2d(rij, alpha, area, n_hat, trans, rbox)
    do itr = 1, size(trans, 2)
       g_vec = trans(:, itr)
       g2 = dot_product(g_vec, g_vec)
-      if (g2 <= tiny(1.0_wp)) cycle
-
       g_norm = sqrt(g2)
       inv_g = 1.0_wp / g_norm
       gv = dot_product(g_vec, rij)

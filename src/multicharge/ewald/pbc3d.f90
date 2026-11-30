@@ -74,8 +74,6 @@ pure subroutine get_rec_weights(vol, alpha, trans, weight, strain, hess)
    do itr = 1, nrec
       vec = trans(:, itr)
       g2 = dot_product(vec, vec)
-      if (g2 <= tiny(1.0_wp)) cycle
-
       inv_g2 = 1.0_wp / g2
       w = fac * exp(-0.25_wp * g2 * inv_alp2) * inv_g2
       if (present(weight)) weight(itr) = w

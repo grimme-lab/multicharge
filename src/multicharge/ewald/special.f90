@@ -93,15 +93,6 @@ pure function expint_e1(u) result(e1)
    real(wp) :: series, term, cf
    integer :: n, k
 
-   if (u <= tiny(1.0_wp)) then
-      e1 = huge(1.0_wp)
-      return
-   end if
-   if (u > 700.0_wp) then
-      e1 = 0.0_wp
-      return
-   end if
-
    if (u <= 1.0_wp) then
       series = 0.0_wp
       term = u
@@ -216,14 +207,8 @@ pure subroutine fast_k012_1d(x, y, k0, k1, k2)
 
    ! Truncate integration domain where integrand falls below machine precision
    s_cut = psi_min + 44.0_wp
-   disc = sqrt(max(0.0_wp, s_cut * s_cut - 4.0_wp * x * y))
+   disc = sqrt(s_cut * s_cut - 4.0_wp * x * y)
    w_max = log((s_cut + disc) / (2.0_wp * x))
-   if (w_max <= 0.0_wp) then
-      k0 = 0.0_wp
-      k1 = 0.0_wp
-      k2 = 0.0_wp
-      return
-   end if
 
    ! Split the integral at the minimum of the exponent
    if (w0 > 0.0_wp .and. w0 < w_max) then

@@ -74,8 +74,6 @@ pure subroutine get_amat_rec_1d(rij, alpha, len1, u_hat, trans, amat)
    do itr = 1, size(trans, 2)
       g_vec = trans(:, itr)
       g2 = dot_product(g_vec, g_vec)
-      if (g2 <= tiny(1.0_wp)) cycle
-
       x = 0.25_wp * g2 * inv_alp2
       gv = dot_product(rij, g_vec)
       call fast_k012_1d(x, y, k0, k1, k2)
@@ -133,8 +131,6 @@ pure subroutine get_damat_rec_1d(rij, alpha, len1, u_hat, trans, dg, ds)
    do itr = 1, size(trans, 2)
       g_vec = trans(:, itr)
       g2 = dot_product(g_vec, g_vec)
-      if (g2 <= tiny(1.0_wp)) cycle
-
       x = 0.25_wp * g2 * inv_alp2
       gv = dot_product(rij, g_vec)
       cos_gv = cos(gv)
@@ -199,8 +195,6 @@ pure subroutine get_hess_rec_1d(rij, alpha, len1, u_hat, trans, rbox)
    do itr = 1, size(trans, 2)
       g_vec = trans(:, itr)
       g2 = dot_product(g_vec, g_vec)
-      if (g2 <= tiny(1.0_wp)) cycle
-
       x = 0.25_wp * g2 * inv_alp2
       gv = dot_product(g_vec, rij)
       cos_gv = cos(gv)

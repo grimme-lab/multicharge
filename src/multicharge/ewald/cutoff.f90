@@ -154,7 +154,7 @@ pure subroutine get_ewald_geometry(lattice, mask, ndim, measure, axis_vec, &
    logical, intent(in), optional :: periodic(:)
 
    integer :: p_axes(3), k
-   real(wp) :: lat_chk(3, 3), ginv(3, 3), n_vec(3)
+   real(wp) :: lat_chk(3, 3), ginv(3, 3)
 
    mask(:) = .false.
    ndim = 0
@@ -162,11 +162,6 @@ pure subroutine get_ewald_geometry(lattice, mask, ndim, measure, axis_vec, &
    axis_vec(:) = 0.0_wp
    red_lat(:, :) = 0.0_wp
    rec_lat(:, :) = 0.0_wp
-
-   if (size(lattice, 1) < 3 .or. size(lattice, 2) < 3) then
-      call fatal_error(error, "Lattice vectors must be a 3x3 matrix")
-      return
-   end if
 
    if (present(periodic)) then
       call get_periodic_axes(periodic, ndim, p_axes)
@@ -192,30 +187,19 @@ pure subroutine get_ewald_geometry(lattice, mask, ndim, measure, axis_vec, &
 
    select case (ndim)
    case (1)
-      measure = norm2(lattice(:3, p_axes(1)))
-      if (measure < eps) then
-         call fatal_error(error, "Lattice vectors are singular or degenerate")
-         return
-      end if
-      axis_vec(:) = lattice(:3, p_axes(1)) / measure
+      axis_vec(:) = lattice(:3, p_axes(1))
+      measure = norm2(axis_vec)
    case (2)
-      n_vec(:) = crossprod(lattice(:3, p_axes(1)), lattice(:3, p_axes(2)))
-      measure = norm2(n_vec)
-      if (measure < eps) then
-         call fatal_error(error, "Lattice vectors are singular or degenerate")
-         return
-      end if
-      axis_vec(:) = n_vec / measure
-   case (3)
-      measure = abs(matdet_3x3(lattice(:3, :3)))
-      if (measure < eps) then
-         call fatal_error(error, "Lattice vectors are singular or degenerate")
-         return
-      end if
+      axis_vec(:) = crossprod(lattice(:3, p_axes(1)), lattice(:3, p_axes(2)))
+      measure = norm2(axis_vec)
    case default
-      call fatal_error(error, "Unsupported periodic dimensionality")
-      return
+      measure = abs(matdet_3x3(lattice(:3, :3)))
    end select
+   if (measure < eps) then
+      call fatal_error(error, "Lattice vectors are singular or degenerate")
+      return
+   end if
+   if (ndim < 3) axis_vec(:) = axis_vec / measure
 
    rec_lat(:, :) = twopi * matmul(red_lat, ginv)
 
@@ -320,7 +304,7 @@ end subroutine get_ewald_trans
 
 !> Build direct and half-space reciprocal translations from prepared lattice geometry
 pure subroutine build_ewald_trans(mask, ndim, measure, red_lat, rec_lat, alpha, &
-   & gam, rmax, dtrans, rtrans, error, tol_scale)
+   & gam, rmax, dtrans, rtrans, error)
 
    !> Normalized 3-element periodicity mask
    logical, intent(in) :: mask(3)
@@ -355,11 +339,8 @@ pure subroutine build_ewald_trans(mask, ndim, measure, red_lat, rec_lat, alpha, 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   !> Optional multiplicative scale on term_tol (defaults to 1.0)
-   real(wp), intent(in), optional :: tol_scale
-
    integer :: rep(3), nrec, itr, ix, iy, iz, jy, jz
-   real(wp) :: tol, rcut, gcut, vec(3), extent(3)
+   real(wp) :: rcut, gcut, vec(3), extent(3)
    real(wp), allocatable :: tmp(:, :)
 
    if (.not. (alpha > 0.0_wp .and. gam > 0.0_wp .and. rmax >= 0.0_wp)) then
@@ -367,14 +348,11 @@ pure subroutine build_ewald_trans(mask, ndim, measure, red_lat, rec_lat, alpha, 
       return
    end if
 
-   tol = term_tol
-   if (present(tol_scale)) tol = tol_scale * term_tol
-
    ! The real-space kernel decays with the smaller of alpha and gam
-   rcut = get_dir_cutoff(min(alpha, gam), tol)
+   rcut = get_dir_cutoff(min(alpha, gam), term_tol)
 
    ! Each half-space vector carries its +G/-G pair (2x the full-space single term)
-   gcut = get_rec_cutoff(alpha, measure, 0.5_wp * tol, ndim)
+   gcut = get_rec_cutoff(alpha, measure, 0.5_wp * term_tol, ndim)
 
    ! Pair vectors shift the real-space sum within the periodic subspace by at most rmax
    call get_lattice_points(mask, red_lat, rcut + rmax, tmp, error)
