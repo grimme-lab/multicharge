@@ -46,7 +46,7 @@ module multicharge_ewald
    implicit none
    private
 
-   public :: ewald_data, get_alpha, get_ewald_setup
+   public :: ewald_data, ewald_work, get_alpha, get_ewald_setup
    public :: prepare_amat_rec, prepare_damat_rec, prepare_hess_rec
    public :: get_amat_rec, get_damat_rec, get_hess_rec
 
@@ -72,6 +72,21 @@ module multicharge_ewald
       real(wp), allocatable :: rtrans(:, :)
 
    end type ewald_data
+
+   !> Per-evaluation reciprocal-space workspace
+   type :: ewald_work
+      private
+
+      !> Scalar 3D reciprocal-space weights
+      real(wp), allocatable :: weight(:)
+
+      !> 3D reciprocal-space strain tensors
+      real(wp), allocatable :: strain(:, :, :)
+
+      !> 3D reciprocal-space Hessian tensors
+      real(wp), allocatable :: hess(:, :, :)
+
+   end type ewald_work
 
    real(wp), parameter :: zero(3) = 0.0_wp
 
@@ -140,54 +155,84 @@ subroutine get_ewald_setup(mol, wsc, gam, ewald, error)
 end subroutine get_ewald_setup
 
 
-!> Prepare only the reciprocal weights needed for matrix assembly.
-pure subroutine prepare_amat_rec(ewald, weight, rself)
+!> Prepare reciprocal workspace and self-potential for Coulomb matrix assembly
+pure subroutine prepare_amat_rec(ewald, work, rself)
+
+   !> Prepared periodic Ewald geometry and lattice translations
    type(ewald_data), intent(in) :: ewald
-   real(wp), allocatable, intent(out) :: weight(:)
+
+   !> Per-evaluation reciprocal-space workspace
+   type(ewald_work), intent(out) :: work
+
+   !> Reciprocal-space self-potential at zero displacement
    real(wp), intent(out) :: rself
 
    if (ewald%ndim == 3) then
-      call get_rec_weights(ewald%measure, ewald%alpha, ewald%rtrans, weight=weight)
-      rself = sum(weight)
+      call get_rec_weights(ewald%measure, ewald%alpha, ewald%rtrans, &
+         & weight=work%weight)
+      rself = sum(work%weight)
    else
-      call get_amat_rec(ewald, zero, weight, rself)
+      call get_amat_rec(ewald, work, zero, rself)
    end if
+
 end subroutine prepare_amat_rec
 
 
-!> Prepare only the reciprocal weights needed for derivative assembly.
-pure subroutine prepare_damat_rec(ewald, weight, strain, ds_self)
+!> Prepare reciprocal workspace and self-strain for derivative assembly
+pure subroutine prepare_damat_rec(ewald, work, ds_self)
+
+   !> Prepared periodic Ewald geometry and lattice translations
    type(ewald_data), intent(in) :: ewald
-   real(wp), allocatable, intent(out) :: weight(:), strain(:, :, :)
+
+   !> Per-evaluation reciprocal-space workspace
+   type(ewald_work), intent(out) :: work
+
+   !> Reciprocal-space self-strain tensor at zero displacement
    real(wp), intent(out) :: ds_self(3, 3)
+
    real(wp) :: dg(3)
 
    if (ewald%ndim == 3) then
       call get_rec_weights(ewald%measure, ewald%alpha, ewald%rtrans, &
-         & weight=weight, strain=strain)
-      ds_self = sum(strain, dim=3)
+         & weight=work%weight, strain=work%strain)
+      ds_self = sum(work%strain, dim=3)
    else
-      call get_damat_rec(ewald, zero, weight, strain, dg, ds_self)
+      call get_damat_rec(ewald, work, zero, dg, ds_self)
    end if
+
 end subroutine prepare_damat_rec
 
 
-!> Prepare only the reciprocal tensors needed for Hessian assembly.
-pure subroutine prepare_hess_rec(ewald, hess)
+!> Prepare reciprocal workspace for Hessian assembly
+pure subroutine prepare_hess_rec(ewald, work)
+
+   !> Prepared periodic Ewald geometry and lattice translations
    type(ewald_data), intent(in) :: ewald
-   real(wp), allocatable, intent(out) :: hess(:, :, :)
+
+   !> Per-evaluation reciprocal-space workspace
+   type(ewald_work), intent(out) :: work
 
    if (ewald%ndim == 3) then
-      call get_rec_weights(ewald%measure, ewald%alpha, ewald%rtrans, hess=hess)
+      call get_rec_weights(ewald%measure, ewald%alpha, ewald%rtrans, &
+         & hess=work%hess)
    end if
+
 end subroutine prepare_hess_rec
 
 
-!> Reciprocal matrix element. Weight is allocated only for 3D periodicity.
-pure subroutine get_amat_rec(ewald, rij, weight, amat)
+!> Reciprocal-space Coulomb matrix element contribution
+pure subroutine get_amat_rec(ewald, work, rij, amat)
+
+   !> Prepared periodic Ewald geometry and lattice translations
    type(ewald_data), intent(in) :: ewald
+
+   !> Prepared reciprocal-space workspace
+   type(ewald_work), intent(in) :: work
+
+   !> Interatomic displacement vector
    real(wp), intent(in) :: rij(3)
-   real(wp), allocatable, intent(in) :: weight(:)
+
+   !> Reciprocal-space Coulomb matrix element contribution
    real(wp), intent(out) :: amat
 
    select case (ewald%ndim)
@@ -198,19 +243,31 @@ pure subroutine get_amat_rec(ewald, rij, weight, amat)
       call get_amat_rec_2d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
          & ewald%rtrans, amat)
    case (3)
-      call get_amat_rec_3d(rij, ewald%rtrans, weight, amat)
+      call get_amat_rec_3d(rij, ewald%rtrans, work%weight, amat)
    case default
       amat = 0.0_wp
    end select
+
 end subroutine get_amat_rec
 
 
-!> Reciprocal derivatives. Weight and strain are allocated only for 3D.
-pure subroutine get_damat_rec(ewald, rij, weight, strain, dg, ds)
+!> Reciprocal-space position and strain derivative contributions
+pure subroutine get_damat_rec(ewald, work, rij, dg, ds)
+
+   !> Prepared periodic Ewald geometry and lattice translations
    type(ewald_data), intent(in) :: ewald
+
+   !> Prepared reciprocal-space workspace
+   type(ewald_work), intent(in) :: work
+
+   !> Interatomic displacement vector
    real(wp), intent(in) :: rij(3)
-   real(wp), allocatable, intent(in) :: weight(:), strain(:, :, :)
-   real(wp), intent(out) :: dg(3), ds(3, 3)
+
+   !> Position derivative contribution
+   real(wp), intent(out) :: dg(3)
+
+   !> Strain derivative contribution
+   real(wp), intent(out) :: ds(3, 3)
 
    select case (ewald%ndim)
    case (1)
@@ -220,19 +277,28 @@ pure subroutine get_damat_rec(ewald, rij, weight, strain, dg, ds)
       call get_damat_rec_2d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
          & ewald%rtrans, dg, ds)
    case (3)
-      call get_damat_rec_3d(rij, ewald%rtrans, weight, strain, dg, ds)
+      call get_damat_rec_3d(rij, ewald%rtrans, work%weight, work%strain, dg, ds)
    case default
       dg = 0.0_wp
       ds = 0.0_wp
    end select
+
 end subroutine get_damat_rec
 
 
-!> Reciprocal pair Hessian. Hess is allocated only for 3D periodicity.
-pure subroutine get_hess_rec(ewald, rij, hess, rbox)
+!> Reciprocal-space pair Hessian block contribution
+pure subroutine get_hess_rec(ewald, work, rij, rbox)
+
+   !> Prepared periodic Ewald geometry and lattice translations
    type(ewald_data), intent(in) :: ewald
+
+   !> Prepared reciprocal-space workspace
+   type(ewald_work), intent(in) :: work
+
+   !> Interatomic displacement vector
    real(wp), intent(in) :: rij(3)
-   real(wp), allocatable, intent(in) :: hess(:, :, :)
+
+   !> Reciprocal-space Hessian block
    real(wp), intent(out) :: rbox(3, 3)
 
    select case (ewald%ndim)
@@ -243,10 +309,11 @@ pure subroutine get_hess_rec(ewald, rij, hess, rbox)
       call get_hess_rec_2d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
          & ewald%rtrans, rbox)
    case (3)
-      call get_hess_rec_3d(rij, ewald%rtrans, hess, rbox)
+      call get_hess_rec_3d(rij, ewald%rtrans, work%hess, rbox)
    case default
       rbox = 0.0_wp
    end select
+
 end subroutine get_hess_rec
 
 

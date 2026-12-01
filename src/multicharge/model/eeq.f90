@@ -30,7 +30,7 @@ module multicharge_model_eeq
    use mctc_ncoord, only: new_ncoord, cn_count
    use mctc_wignerseitz, only: new_wignerseitz_cell
    use multicharge_blas, only: gemm
-   use multicharge_ewald, only: ewald_data, get_ewald_setup, &
+   use multicharge_ewald, only: ewald_data, ewald_work, get_ewald_setup, &
       & prepare_amat_rec, prepare_damat_rec, prepare_hess_rec, &
       & get_amat_rec, get_damat_rec, get_hess_rec
    use multicharge_model_cache, only: cache_container, model_cache
@@ -381,14 +381,14 @@ subroutine get_amat_pbc(self, mol, ptr, amat)
 
    integer :: iat, jat, izp, jzp, img, ipair, npair
    real(wp) :: rij(3), vec(3), gam, wsw, dtmp, rtmp, rself, tmp
-   real(wp), allocatable :: rec_weight(:)
+   type(ewald_work) :: work
 
-   call prepare_amat_rec(ptr%ewald, rec_weight, rself)
+   call prepare_amat_rec(ptr%ewald, work, rself)
 
    ! Every matrix element belongs to one pair; no thread-local matrix is needed.
    npair = mol%nat * (mol%nat + 1) / 2
    !$omp parallel do default(none) schedule(runtime) &
-   !$omp shared(amat, mol, self, ptr, rec_weight, rself, npair) &
+   !$omp shared(amat, mol, self, ptr, work, rself, npair) &
    !$omp private(iat, jat, izp, jzp, img, gam, wsw, rij, vec, dtmp, rtmp, tmp)
    do ipair = 1, npair
       iat = int(0.5_wp * (sqrt(8.0_wp * real(ipair, wp) + 1.0_wp) - 1.0_wp))
@@ -397,6 +397,8 @@ subroutine get_amat_pbc(self, mol, ptr, amat)
       izp = mol%id(iat)
       jzp = mol%id(jat)
       gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
+
+      ! All WSC self-images evaluate the same periodic lattice sum; compute once
       if (iat == jat) then
          call get_amat_dir(zero, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dtmp)
          tmp = dtmp + rself - 2.0_wp * ptr%ewald%alpha / sqrtpi &
@@ -408,7 +410,7 @@ subroutine get_amat_pbc(self, mol, ptr, amat)
          do img = 1, ptr%wsc%nimg(jat, iat)
             vec = rij + ptr%wsc%trans(:, ptr%wsc%tridx(img, jat, iat))
             call get_amat_dir(vec, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dtmp)
-            call get_amat_rec(ptr%ewald, vec, rec_weight, rtmp)
+            call get_amat_rec(ptr%ewald, work, vec, rtmp)
             tmp = tmp + dtmp + rtmp
          end do
          tmp = tmp * wsw
@@ -590,9 +592,9 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
    integer :: iat, jat, izp, jzp, img, ipair, npair
    real(wp) :: gam, wsw, rij(3), vec(3), ds_self(3, 3)
    real(wp) :: dg(3), ds(3, 3), dgd(3), dsd(3, 3), dgr(3), dsr(3, 3)
-   real(wp), allocatable :: rec_weight(:), rec_strain(:, :, :)
+   type(ewald_work) :: work
 
-   call prepare_damat_rec(ptr%ewald, rec_weight, rec_strain, ds_self)
+   call prepare_damat_rec(ptr%ewald, work, ds_self)
 
    atrace(:, :) = 0.0_wp
    dadL(:, :, :) = 0.0_wp
@@ -600,7 +602,7 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
    ! Pair derivatives have unique owners. Only atom-wise traces and strain
    ! derivatives need reduction, with O(N) storage per thread.
    !$omp parallel default(none) &
-   !$omp shared(dadr, mol, self, ptr, rec_weight, rec_strain, ds_self, qvec, npair) &
+   !$omp shared(dadr, mol, self, ptr, work, ds_self, qvec, npair) &
    !$omp private(iat, jat, izp, jzp, ipair, img, gam, wsw, rij, vec, &
    !$omp& dg, ds, dgd, dsd, dgr, dsr) &
    !$omp reduction(+:atrace, dadL)
@@ -617,8 +619,9 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
       izp = mol%id(iat)
       jzp = mol%id(jat)
       gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
+
+      ! Self-images only strain the cell and share one lattice sum; compute once
       if (iat == jat) then
-         ! Self-images only strain the cell, they do not move the atom
          call get_damat_dir(zero, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dgd, dsd)
          dadL(:, :, iat) = dadL(:, :, iat) + (dsd + ds_self) * qvec(iat)
       else
@@ -629,7 +632,7 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
          do img = 1, ptr%wsc%nimg(jat, iat)
             vec = rij + ptr%wsc%trans(:, ptr%wsc%tridx(img, jat, iat))
             call get_damat_dir(vec, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dgd, dsd)
-            call get_damat_rec(ptr%ewald, vec, rec_weight, rec_strain, dgr, dsr)
+            call get_damat_rec(ptr%ewald, work, vec, dgr, dsr)
             dg = dg + dgd + dgr
             ds = ds + dsd + dsr
          end do
@@ -849,15 +852,15 @@ subroutine add_coulomb_hessian_pbc(self, mol, ptr, qvec, adj, hessian, diagonal)
 
    integer :: iat, jat, izp, jzp, img, ipair, npair
    real(wp) :: rij(3), vec(3), box(3, 3), dbox(3, 3), rbox(3, 3), gam, weight, wsw
-   real(wp), allocatable :: rec_hess(:, :, :)
+   type(ewald_work) :: work
 
-   call prepare_hess_rec(ptr%ewald, rec_hess)
+   call prepare_hess_rec(ptr%ewald, work)
 
    ! Each pair owns its off-diagonal blocks. Only the diagonal blocks are
    ! reduced, avoiding a full (3N, 3N) Hessian copy for every OpenMP thread.
    npair = mol%nat * (mol%nat + 1) / 2
    !$omp parallel do default(none) schedule(runtime) &
-   !$omp shared(self, mol, ptr, rec_hess, qvec, adj, hessian, npair) &
+   !$omp shared(self, mol, ptr, work, qvec, adj, hessian, npair) &
    !$omp private(iat, jat, izp, jzp, img, rij, vec, box, dbox, rbox, &
    !$omp& gam, weight, wsw) &
    !$omp reduction(+:diagonal)
@@ -876,7 +879,7 @@ subroutine add_coulomb_hessian_pbc(self, mol, ptr, qvec, adj, hessian, diagonal)
       do img = 1, ptr%wsc%nimg(jat, iat)
          vec = rij + ptr%wsc%trans(:, ptr%wsc%tridx(img, jat, iat))
          call get_hess_dir(vec, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dbox)
-         call get_hess_rec(ptr%ewald, vec, rec_hess, rbox)
+         call get_hess_rec(ptr%ewald, work, vec, rbox)
          box = box + dbox + rbox
       end do
       call add_pair_block(iat, jat, (weight * wsw) * box, hessian, diagonal)
