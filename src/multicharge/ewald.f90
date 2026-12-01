@@ -56,8 +56,8 @@ module multicharge_ewald
       !> Number of active periodic dimensions; zero for nonperiodic structures
       integer :: ndim = 0
 
-      !> Length (1D), area (2D), or volume (3D)
-      real(wp) :: measure = 0.0_wp
+      !> Lattice covolume: length (1D), area (2D), or volume (3D)
+      real(wp) :: covolume = 0.0_wp
 
       !> Unit wire direction (1D) or slab normal (2D)
       real(wp) :: axis_vec(3) = 0.0_wp
@@ -116,10 +116,10 @@ subroutine get_ewald_setup(mol, wsc, gam, ewald, error)
    real(wp) :: vec(3), v_par(3), r2, rmax2
 
    call get_ewald_geometry(mol%periodic, mol%lattice, ewald%ndim, &
-      & ewald%measure, ewald%axis_vec, error)
+      & ewald%covolume, ewald%axis_vec, error)
    if (allocated(error)) return
 
-   ewald%alpha = compute_alpha(ewald%ndim, ewald%measure)
+   ewald%alpha = compute_alpha(ewald%ndim, ewald%covolume)
 
    ! Longest pair displacement projected onto the periodic subspace.
    ! Perpendicular separation is orthogonal to every lattice translation T,
@@ -129,7 +129,7 @@ subroutine get_ewald_setup(mol, wsc, gam, ewald, error)
    !$omp shared(mol, wsc, ewald) private(iat, jat, img, vec, v_par, r2) &
    !$omp reduction(max:rmax2)
    do iat = 1, mol%nat
-      do jat = 1, mol%nat
+      do jat = 1, iat
          do img = 1, wsc%nimg(jat, iat)
             vec = mol%xyz(:, jat) - mol%xyz(:, iat) &
                & + wsc%trans(:, wsc%tridx(img, jat, iat))
@@ -167,7 +167,7 @@ pure subroutine prepare_amat_rec(ewald, work, rself)
    real(wp), intent(out) :: rself
 
    if (ewald%ndim == 3) then
-      call get_rec_weights(ewald%measure, ewald%alpha, ewald%rtrans, &
+      call get_rec_weights(ewald%covolume, ewald%alpha, ewald%rtrans, &
          & weight=work%weight)
       rself = sum(work%weight)
    else
@@ -192,7 +192,7 @@ pure subroutine prepare_damat_rec(ewald, work, ds_self)
    real(wp) :: dg(3)
 
    if (ewald%ndim == 3) then
-      call get_rec_weights(ewald%measure, ewald%alpha, ewald%rtrans, &
+      call get_rec_weights(ewald%covolume, ewald%alpha, ewald%rtrans, &
          & weight=work%weight, strain=work%strain)
       ds_self = sum(work%strain, dim=3)
    else
@@ -212,7 +212,7 @@ pure subroutine prepare_hess_rec(ewald, work)
    type(ewald_work), intent(out) :: work
 
    if (ewald%ndim == 3) then
-      call get_rec_weights(ewald%measure, ewald%alpha, ewald%rtrans, &
+      call get_rec_weights(ewald%covolume, ewald%alpha, ewald%rtrans, &
          & hess=work%hess)
    end if
 
@@ -236,10 +236,10 @@ pure subroutine get_amat_rec(ewald, work, rij, amat)
 
    select case (ewald%ndim)
    case (1)
-      call get_amat_rec_1d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
+      call get_amat_rec_1d(rij, ewald%alpha, ewald%covolume, ewald%axis_vec, &
          & ewald%rtrans, amat)
    case (2)
-      call get_amat_rec_2d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
+      call get_amat_rec_2d(rij, ewald%alpha, ewald%covolume, ewald%axis_vec, &
          & ewald%rtrans, amat)
    case (3)
       call get_amat_rec_3d(rij, ewald%rtrans, work%weight, amat)
@@ -270,10 +270,10 @@ pure subroutine get_damat_rec(ewald, work, rij, dg, ds)
 
    select case (ewald%ndim)
    case (1)
-      call get_damat_rec_1d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
+      call get_damat_rec_1d(rij, ewald%alpha, ewald%covolume, ewald%axis_vec, &
          & ewald%rtrans, dg, ds)
    case (2)
-      call get_damat_rec_2d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
+      call get_damat_rec_2d(rij, ewald%alpha, ewald%covolume, ewald%axis_vec, &
          & ewald%rtrans, dg, ds)
    case (3)
       call get_damat_rec_3d(rij, ewald%rtrans, work%weight, work%strain, dg, ds)
@@ -302,10 +302,10 @@ pure subroutine get_hess_rec(ewald, work, rij, rbox)
 
    select case (ewald%ndim)
    case (1)
-      call get_hess_rec_1d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
+      call get_hess_rec_1d(rij, ewald%alpha, ewald%covolume, ewald%axis_vec, &
          & ewald%rtrans, rbox)
    case (2)
-      call get_hess_rec_2d(rij, ewald%alpha, ewald%measure, ewald%axis_vec, &
+      call get_hess_rec_2d(rij, ewald%alpha, ewald%covolume, ewald%axis_vec, &
          & ewald%rtrans, rbox)
    case (3)
       call get_hess_rec_3d(rij, ewald%rtrans, work%hess, rbox)

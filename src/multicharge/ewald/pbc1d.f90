@@ -114,10 +114,8 @@ pure subroutine get_damat_rec_1d(rij, alpha, len1, u_hat, trans, dg, ds)
    integer :: itr
    real(wp) :: r_perp(3), rho2, alp2, inv_alp2, inv_len, x, y, g_vec(3), g2, gv
    real(wp) :: cos_gv, sin_gv, k0, k1, k2, f0, f1, f2, exp_xy
+   real(wp) :: s_par, s_k1, v_g(3)
    real(wp) :: p_par(3, 3), outer_rr(3, 3), outer_rg(3, 3)
-
-   dg(:) = 0.0_wp
-   ds(:, :) = 0.0_wp
 
    r_perp = rij - dot_product(rij, u_hat) * u_hat
    rho2 = dot_product(r_perp, r_perp)
@@ -125,8 +123,10 @@ pure subroutine get_damat_rec_1d(rij, alpha, len1, u_hat, trans, dg, ds)
    inv_alp2 = 1.0_wp / alp2
    inv_len = 1.0_wp / len1
    y = alp2 * rho2
-   p_par = outerprod(u_hat, u_hat)
-   outer_rr = outerprod(r_perp, r_perp)
+
+   s_par = 0.0_wp
+   s_k1 = 0.0_wp
+   v_g(:) = 0.0_wp
 
    do itr = 1, size(trans, 2)
       g_vec = trans(:, itr)
@@ -138,19 +138,19 @@ pure subroutine get_damat_rec_1d(rij, alpha, len1, u_hat, trans, dg, ds)
       call fast_k012_1d(x, y, k0, k1, k2)
       exp_xy = exp(-x - y)
 
-      dg(:) = dg - (sin_gv * k0 * g_vec &
-         & + 2.0_wp * alp2 * cos_gv * k1 * r_perp)
-
-      outer_rg = outerprod(g_vec, r_perp) + outerprod(r_perp, g_vec)
-      ds(:, :) = ds + cos_gv * (2.0_wp * exp_xy + 2.0_wp * y * k1 - k0) &
-         & * p_par - 2.0_wp * alp2 * cos_gv * k1 * outer_rr &
-         & - sin_gv * k0 * outer_rg
+      v_g(:) = v_g + (sin_gv * k0) * g_vec
+      s_k1 = s_k1 + cos_gv * k1
+      s_par = s_par + cos_gv * (2.0_wp * exp_xy + 2.0_wp * y * k1 - k0)
    end do
 
    call fast_f012_1d(y, f0, f1, f2)
-   dg(:) = (2.0_wp * inv_len) * dg - (2.0_wp * alp2 * f1 * inv_len) * r_perp
-   ds(:, :) = (2.0_wp * inv_len) * ds + inv_len * ((f0 - 2.0_wp * log(alpha)) &
-      & * p_par - 2.0_wp * alp2 * f1 * outer_rr)
+   p_par = outerprod(u_hat, u_hat)
+   outer_rr = outerprod(r_perp, r_perp)
+   outer_rg = outerprod(v_g, r_perp) + outerprod(r_perp, v_g)
+   dg(:) = -(2.0_wp * inv_len) * v_g &
+      & - (2.0_wp * alp2 * inv_len * (2.0_wp * s_k1 + f1)) * r_perp
+   ds(:, :) = inv_len * ((2.0_wp * s_par + f0 - 2.0_wp * log(alpha)) * p_par &
+      & - 2.0_wp * alp2 * (2.0_wp * s_k1 + f1) * outer_rr - 2.0_wp * outer_rg)
 
 end subroutine get_damat_rec_1d
 
@@ -180,17 +180,20 @@ pure subroutine get_hess_rec_1d(rij, alpha, len1, u_hat, trans, rbox)
    integer :: itr
    real(wp) :: r_perp(3), rho2, alp2, inv_alp2, inv_len, x, y, g_vec(3), g2, gv
    real(wp) :: cos_gv, sin_gv, k0, k1, k2, f0, f1, f2
-   real(wp) :: p_perp(3, 3), gg_mat(3, 3), rg_sym(3, 3), rr_mat(3, 3)
+   real(wp) :: s_gg, s_k1, s_k2, v_rg(3)
+   real(wp) :: p_par(3, 3), p_perp(3, 3), rg_sym(3, 3), rr_mat(3, 3)
 
-   rbox = 0.0_wp
-   p_perp = unity - outerprod(u_hat, u_hat)
    r_perp = rij - dot_product(rij, u_hat) * u_hat
    rho2 = dot_product(r_perp, r_perp)
    alp2 = alpha * alpha
    inv_alp2 = 1.0_wp / alp2
    inv_len = 1.0_wp / len1
    y = alp2 * rho2
-   rr_mat = outerprod(r_perp, r_perp)
+
+   s_gg = 0.0_wp
+   s_k1 = 0.0_wp
+   s_k2 = 0.0_wp
+   v_rg(:) = 0.0_wp
 
    do itr = 1, size(trans, 2)
       g_vec = trans(:, itr)
@@ -200,26 +203,30 @@ pure subroutine get_hess_rec_1d(rij, alpha, len1, u_hat, trans, rbox)
       cos_gv = cos(gv)
       sin_gv = sin(gv)
       call fast_k012_1d(x, y, k0, k1, k2)
-      gg_mat = outerprod(g_vec, g_vec)
-      rg_sym = outerprod(g_vec, r_perp) + outerprod(r_perp, g_vec)
-      rbox = rbox - cos_gv * k0 * gg_mat &
-         & + 2.0_wp * alp2 * sin_gv * k1 * rg_sym &
-         & + cos_gv * (-2.0_wp * alp2 * k1 * p_perp &
-         & + 4.0_wp * alp2 * alp2 * k2 * rr_mat)
+
+      s_gg = s_gg + cos_gv * k0 * g2
+      v_rg(:) = v_rg + (sin_gv * k1) * g_vec
+      s_k1 = s_k1 + cos_gv * k1
+      s_k2 = s_k2 + cos_gv * k2
    end do
 
    call fast_f012_1d(y, f0, f1, f2)
-   rbox = (2.0_wp * inv_len) * rbox + inv_len * (-2.0_wp * alp2 * f1 * p_perp &
-      & - 4.0_wp * alp2 * alp2 * f2 * rr_mat)
+   p_par = outerprod(u_hat, u_hat)
+   p_perp = unity - p_par
+   rr_mat = outerprod(r_perp, r_perp)
+   rg_sym = outerprod(v_rg, r_perp) + outerprod(r_perp, v_rg)
+   rbox = inv_len * (-2.0_wp * s_gg * p_par + 4.0_wp * alp2 * rg_sym &
+      & - 2.0_wp * alp2 * (2.0_wp * s_k1 + f1) * p_perp &
+      & + 4.0_wp * alp2 * alp2 * (2.0_wp * s_k2 - f2) * rr_mat)
 
 end subroutine get_hess_rec_1d
 
 
-!> Maximum full-space 1D reciprocal-space Ewald potential term at norm gg.
+!> Covolume-scaled maximum full-space 1D reciprocal Ewald term at norm gg.
 !> Evaluated on axis (r_perp = 0), where K0(u, 0) = E1(u) achieves its maximum
-!> for a single reciprocal vector in the full G /= 0 sum; callers summing over a
-!> half-space pass 0.5 * term_tol as the convergence threshold.
-pure function get_rec_term_1d(gg, alpha, len1) result(rval)
+!> for a single reciprocal vector in the full G /= 0 sum; the caller multiplies
+!> the target tolerance by the lattice covolume (and by 0.5 for half-space sums).
+pure function get_rec_term_1d(gg, alpha) result(rval)
 
    !> Reciprocal-space vector norm
    real(wp), intent(in) :: gg
@@ -227,13 +234,10 @@ pure function get_rec_term_1d(gg, alpha, len1) result(rval)
    !> Ewald splitting parameter
    real(wp), intent(in) :: alpha
 
-   !> Periodic wire length
-   real(wp), intent(in) :: len1
-
-   !> Full-space single-vector reciprocal potential bound
+   !> Covolume-scaled full-space single-vector reciprocal potential bound
    real(wp) :: rval
 
-   rval = expint_e1(0.25_wp * gg * gg / (alpha * alpha)) / len1
+   rval = expint_e1(0.25_wp * gg * gg / (alpha * alpha))
 
 end function get_rec_term_1d
 

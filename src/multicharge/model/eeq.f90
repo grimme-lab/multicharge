@@ -381,14 +381,24 @@ subroutine get_amat_pbc(self, mol, ptr, amat)
 
    integer :: iat, jat, izp, jzp, img, ipair, npair
    real(wp) :: rij(3), vec(3), gam, wsw, dtmp, rtmp, rself, tmp
+   real(wp), allocatable :: self_diag(:)
    type(ewald_work) :: work
 
    call prepare_amat_rec(ptr%ewald, work, rself)
 
+   ! Self-interaction depends only on species; precompute once per unique element
+   allocate(self_diag(mol%nid))
+   do izp = 1, mol%nid
+      gam = 1.0_wp / (sqrt(2.0_wp) * self%rad(izp))
+      call get_amat_dir(zero, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dtmp)
+      self_diag(izp) = dtmp + rself - 2.0_wp * ptr%ewald%alpha / sqrtpi &
+         & + (self%eta(izp) + sqrt2pi / self%rad(izp))
+   end do
+
    ! Every matrix element belongs to one pair; no thread-local matrix is needed.
    npair = mol%nat * (mol%nat + 1) / 2
    !$omp parallel do default(none) schedule(runtime) &
-   !$omp shared(amat, mol, self, ptr, work, rself, npair) &
+   !$omp shared(amat, mol, self, ptr, work, self_diag, npair) &
    !$omp private(iat, jat, izp, jzp, img, gam, wsw, rij, vec, dtmp, rtmp, tmp)
    do ipair = 1, npair
       iat = int(0.5_wp * (sqrt(8.0_wp * real(ipair, wp) + 1.0_wp) - 1.0_wp))
@@ -396,24 +406,23 @@ subroutine get_amat_pbc(self, mol, ptr, amat)
       jat = ipair - iat * (iat - 1) / 2
       izp = mol%id(iat)
       jzp = mol%id(jat)
-      gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
 
-      ! All WSC self-images evaluate the same periodic lattice sum; compute once
       if (iat == jat) then
-         call get_amat_dir(zero, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dtmp)
-         tmp = dtmp + rself - 2.0_wp * ptr%ewald%alpha / sqrtpi &
-            & + (self%eta(izp) + sqrt2pi / self%rad(izp))
+         tmp = self_diag(izp)
       else
+         gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
          rij = mol%xyz(:, jat) - mol%xyz(:, iat)
          wsw = 1.0_wp / real(ptr%wsc%nimg(jat, iat), wp)
          tmp = 0.0_wp
          do img = 1, ptr%wsc%nimg(jat, iat)
             vec = rij + ptr%wsc%trans(:, ptr%wsc%tridx(img, jat, iat))
             call get_amat_dir(vec, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dtmp)
-            call get_amat_rec(ptr%ewald, work, vec, rtmp)
-            tmp = tmp + dtmp + rtmp
+            tmp = tmp + dtmp
          end do
-         tmp = tmp * wsw
+         ! Reciprocal sum is invariant under lattice shifts; evaluate once per pair
+         call get_amat_rec(ptr%ewald, work, &
+            & rij + ptr%wsc%trans(:, ptr%wsc%tridx(1, jat, iat)), rtmp)
+         tmp = tmp * wsw + rtmp
       end if
       amat(jat, iat) = tmp
       amat(iat, jat) = tmp
@@ -592,9 +601,18 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
    integer :: iat, jat, izp, jzp, img, ipair, npair
    real(wp) :: gam, wsw, rij(3), vec(3), ds_self(3, 3)
    real(wp) :: dg(3), ds(3, 3), dgd(3), dsd(3, 3), dgr(3), dsr(3, 3)
+   real(wp), allocatable :: self_strain(:, :, :)
    type(ewald_work) :: work
 
    call prepare_damat_rec(ptr%ewald, work, ds_self)
+
+   ! Self-image strain depends only on species; precompute once per unique element
+   allocate(self_strain(3, 3, mol%nid))
+   do izp = 1, mol%nid
+      gam = 1.0_wp / (sqrt(2.0_wp) * self%rad(izp))
+      call get_damat_dir(zero, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dgd, dsd)
+      self_strain(:, :, izp) = dsd + ds_self
+   end do
 
    atrace(:, :) = 0.0_wp
    dadL(:, :, :) = 0.0_wp
@@ -602,7 +620,7 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
    ! Pair derivatives have unique owners. Only atom-wise traces and strain
    ! derivatives need reduction, with O(N) storage per thread.
    !$omp parallel default(none) &
-   !$omp shared(dadr, mol, self, ptr, work, ds_self, qvec, npair) &
+   !$omp shared(dadr, mol, self, ptr, work, self_strain, qvec, npair) &
    !$omp private(iat, jat, izp, jzp, ipair, img, gam, wsw, rij, vec, &
    !$omp& dg, ds, dgd, dsd, dgr, dsr) &
    !$omp reduction(+:atrace, dadL)
@@ -618,13 +636,11 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
       jat = ipair - iat * (iat - 1) / 2
       izp = mol%id(iat)
       jzp = mol%id(jat)
-      gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
 
-      ! Self-images only strain the cell and share one lattice sum; compute once
       if (iat == jat) then
-         call get_damat_dir(zero, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dgd, dsd)
-         dadL(:, :, iat) = dadL(:, :, iat) + (dsd + ds_self) * qvec(iat)
+         dadL(:, :, iat) = dadL(:, :, iat) + self_strain(:, :, izp) * qvec(iat)
       else
+         gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
          rij = mol%xyz(:, jat) - mol%xyz(:, iat)
          wsw = 1.0_wp / real(ptr%wsc%nimg(jat, iat), wp)
          dg(:) = 0.0_wp
@@ -632,12 +648,14 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
          do img = 1, ptr%wsc%nimg(jat, iat)
             vec = rij + ptr%wsc%trans(:, ptr%wsc%tridx(img, jat, iat))
             call get_damat_dir(vec, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dgd, dsd)
-            call get_damat_rec(ptr%ewald, work, vec, dgr, dsr)
-            dg = dg + dgd + dgr
-            ds = ds + dsd + dsr
+            dg = dg + dgd
+            ds = ds + dsd
          end do
-         dg = dg * wsw
-         ds = ds * wsw
+         ! Reciprocal derivatives are invariant under lattice shifts; evaluate once
+         call get_damat_rec(ptr%ewald, work, &
+            & rij + ptr%wsc%trans(:, ptr%wsc%tridx(1, jat, iat)), dgr, dsr)
+         dg = dg * wsw + dgr
+         ds = ds * wsw + dsr
          atrace(:, iat) = atrace(:, iat) - dg * qvec(jat)
          atrace(:, jat) = atrace(:, jat) + dg * qvec(iat)
          dadr(:, iat, jat) = -dg * qvec(iat)
@@ -879,10 +897,12 @@ subroutine add_coulomb_hessian_pbc(self, mol, ptr, qvec, adj, hessian, diagonal)
       do img = 1, ptr%wsc%nimg(jat, iat)
          vec = rij + ptr%wsc%trans(:, ptr%wsc%tridx(img, jat, iat))
          call get_hess_dir(vec, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dbox)
-         call get_hess_rec(ptr%ewald, work, vec, rbox)
-         box = box + dbox + rbox
+         box = box + dbox
       end do
-      call add_pair_block(iat, jat, (weight * wsw) * box, hessian, diagonal)
+      ! Reciprocal Hessian is invariant under lattice shifts; evaluate once
+      call get_hess_rec(ptr%ewald, work, &
+         & rij + ptr%wsc%trans(:, ptr%wsc%tridx(1, jat, iat)), rbox)
+      call add_pair_block(iat, jat, weight * (box * wsw + rbox), hessian, diagonal)
    end do
    !$omp end parallel do
 

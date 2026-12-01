@@ -30,14 +30,14 @@ module multicharge_ewald_cutoff
    implicit none
    private
 
-   public :: get_alpha, get_dir_cutoff, get_rec_cutoff, get_ewald_trans
+   public :: get_alpha, get_ewald_trans
    public :: compute_alpha, get_ewald_geometry
 
    real(wp), parameter :: twopi = 2.0_wp * pi
    real(wp), parameter :: sqrtpi = sqrt(pi)
    real(wp), parameter :: eps = sqrt(epsilon(0.0_wp))
 
-   !> Dimension-dependent scaling of alpha = s_d * sqrt(pi) / measure^(1/d):
+   !> Dimension-dependent scaling of alpha = s_d * sqrt(pi) / covolume^(1/d):
    !> - 1D (0.50): shifts work toward linear-scaling direct space (erf) and away
    !>   from per-pair incomplete Bessel quadrature (fast_k012_1d), ~2x faster than 1.0.
    !> - 2D (1.00): balanced split where direct (erf) and per-pair reciprocal
@@ -53,8 +53,8 @@ module multicharge_ewald_cutoff
    real(wp), parameter :: term_tol = epsilon(0.0_wp)
 
    abstract interface
-      !> Max. value of a real or reciprocal space term for a given vector length
-      pure function get_term_gen(dist, alpha, measure) result(val)
+      !> Max. value of a real or covolume-scaled reciprocal term for a vector length
+      pure function get_term_gen(dist, alpha) result(val)
          import :: wp
 
          !> Length of the real or reciprocal space vector
@@ -62,9 +62,6 @@ module multicharge_ewald_cutoff
 
          !> Parameter of the Ewald summation
          real(wp), intent(in) :: alpha
-
-         !> Generalized cell measure (length, area, or volume)
-         real(wp), intent(in) :: measure
 
          !> Value of the term
          real(wp) :: val
@@ -92,40 +89,40 @@ subroutine get_alpha(lattice, alpha, error, periodic)
    logical, intent(in), optional :: periodic(:)
 
    integer :: ndim
-   real(wp) :: measure, axis_vec(3)
+   real(wp) :: covolume, axis_vec(3)
 
    alpha = 0.0_wp
    if (present(periodic)) then
-      call get_ewald_geometry(periodic, lattice, ndim, measure, axis_vec, error)
+      call get_ewald_geometry(periodic, lattice, ndim, covolume, axis_vec, error)
    else
-      call get_ewald_geometry([.true.], lattice, ndim, measure, axis_vec, error)
+      call get_ewald_geometry([.true.], lattice, ndim, covolume, axis_vec, error)
    end if
    if (allocated(error)) return
 
-   alpha = compute_alpha(ndim, measure)
+   alpha = compute_alpha(ndim, covolume)
 
 end subroutine get_alpha
 
 
-!> Closed-form Ewald splitting parameter from dimensionality and cell measure
-pure function compute_alpha(ndim, measure) result(alpha)
+!> Closed-form Ewald splitting parameter from dimensionality and lattice covolume
+pure function compute_alpha(ndim, covolume) result(alpha)
 
    !> Number of periodic dimensions (1, 2, or 3)
    integer, intent(in) :: ndim
 
-   !> Generalized cell measure: length (1D), area (2D), or volume (3D)
-   real(wp), intent(in) :: measure
+   !> Lattice covolume: length (1D), area (2D), or volume (3D)
+   real(wp), intent(in) :: covolume
 
    !> Ewald splitting parameter
    real(wp) :: alpha
 
-   alpha = alpha_scale(ndim) * sqrtpi / measure**(1.0_wp / real(ndim, wp))
+   alpha = alpha_scale(ndim) * sqrtpi / covolume**(1.0_wp / real(ndim, wp))
 
 end function compute_alpha
 
 
-!> Extract active periodic subspace dimensionality, measure, and unit wire/normal axis
-pure subroutine get_ewald_geometry(periodic, lattice, ndim, measure, axis_vec, error)
+!> Extract active periodic subspace dimensionality, covolume, and unit wire/normal axis
+pure subroutine get_ewald_geometry(periodic, lattice, ndim, covolume, axis_vec, error)
 
    !> Periodicity mask (1-element or 3-element)
    logical, intent(in) :: periodic(:)
@@ -136,8 +133,8 @@ pure subroutine get_ewald_geometry(periodic, lattice, ndim, measure, axis_vec, e
    !> Number of active periodic dimensions (1, 2, or 3)
    integer, intent(out) :: ndim
 
-   !> Generalized cell measure: length (1D), area (2D), or volume (3D)
-   real(wp), intent(out) :: measure
+   !> Lattice covolume: length (1D), area (2D), or volume (3D)
+   real(wp), intent(out) :: covolume
 
    !> Unit wire direction (1D) or unit slab normal (2D); zero in 3D
    real(wp), intent(out) :: axis_vec(3)
@@ -149,7 +146,7 @@ pure subroutine get_ewald_geometry(periodic, lattice, ndim, measure, axis_vec, e
    real(wp) :: lat_chk(3, 3), ginv(3, 3)
 
    ndim = 0
-   measure = 0.0_wp
+   covolume = 0.0_wp
    axis_vec(:) = 0.0_wp
 
    call get_periodic_axes(periodic, ndim, p_axes)
@@ -165,18 +162,18 @@ pure subroutine get_ewald_geometry(periodic, lattice, ndim, measure, axis_vec, e
    select case (ndim)
    case (1)
       axis_vec(:) = lattice(:3, p_axes(1))
-      measure = norm2(axis_vec)
+      covolume = norm2(axis_vec)
    case (2)
       axis_vec(:) = crossprod(lattice(:3, p_axes(1)), lattice(:3, p_axes(2)))
-      measure = norm2(axis_vec)
+      covolume = norm2(axis_vec)
    case default
-      measure = abs(matdet_3x3(lattice(:3, :3)))
+      covolume = abs(matdet_3x3(lattice(:3, :3)))
    end select
-   if (measure < eps) then
+   if (covolume < eps) then
       call fatal_error(error, "Lattice vectors are singular or degenerate")
       return
    end if
-   if (ndim < 3) axis_vec(:) = axis_vec / measure
+   if (ndim < 3) axis_vec(:) = axis_vec / covolume
 
 end subroutine get_ewald_geometry
 
@@ -193,13 +190,13 @@ pure function get_dir_cutoff(alpha, conv) result(cutoff)
    !> Real-space cutoff
    real(wp) :: cutoff
 
-   cutoff = search_cutoff(get_dir_term, alpha, 0.0_wp, conv)
+   cutoff = search_cutoff(get_dir_term, alpha, conv)
 
 end function get_dir_cutoff
 
 
 !> Reciprocal-space cutoff for a full-space single-vector potential contribution
-pure function get_rec_cutoff(ndim, alpha, measure, conv) result(cutoff)
+pure function get_rec_cutoff(ndim, alpha, covolume, conv) result(cutoff)
 
    !> Periodic dimensionality (1, 2, or 3)
    integer, intent(in) :: ndim
@@ -207,8 +204,8 @@ pure function get_rec_cutoff(ndim, alpha, measure, conv) result(cutoff)
    !> Parameter of the Ewald summation
    real(wp), intent(in) :: alpha
 
-   !> Generalized cell measure: length (1D), area (2D), or volume (3D)
-   real(wp), intent(in) :: measure
+   !> Lattice covolume: length (1D), area (2D), or volume (3D)
+   real(wp), intent(in) :: covolume
 
    !> Tolerance for a single full-space reciprocal-space term
    real(wp), intent(in) :: conv
@@ -218,11 +215,11 @@ pure function get_rec_cutoff(ndim, alpha, measure, conv) result(cutoff)
 
    select case (ndim)
    case (1)
-      cutoff = search_cutoff(get_rec_term_1d, alpha, measure, conv)
+      cutoff = search_cutoff(get_rec_term_1d, alpha, covolume * conv)
    case (2)
-      cutoff = search_cutoff(get_rec_term_2d, alpha, measure, conv)
+      cutoff = search_cutoff(get_rec_term_2d, alpha, covolume * conv)
    case (3)
-      cutoff = search_cutoff(get_rec_term_3d, alpha, measure, conv)
+      cutoff = search_cutoff(get_rec_term_3d, alpha, covolume * conv)
    case default
       cutoff = 0.0_wp
    end select
@@ -259,7 +256,7 @@ pure subroutine get_ewald_trans(periodic, lattice, alpha, gam, rmax, dtrans, &
    type(error_type), allocatable, intent(out) :: error
 
    integer :: ndim, rep(3), nrec, itr, ix, iy, iz, jy, jz
-   real(wp) :: measure, axis_vec(3), red_lat(3, 3), lat_chk(3, 3), ginv(3, 3)
+   real(wp) :: covolume, axis_vec(3), red_lat(3, 3), lat_chk(3, 3), ginv(3, 3)
    real(wp) :: rec_lat(3, 3), rcut, gcut, vec(3), extent(3)
    real(wp), allocatable :: tmp(:, :)
 
@@ -268,7 +265,7 @@ pure subroutine get_ewald_trans(periodic, lattice, alpha, gam, rmax, dtrans, &
       return
    end if
 
-   call get_ewald_geometry(periodic, lattice, ndim, measure, axis_vec, error)
+   call get_ewald_geometry(periodic, lattice, ndim, covolume, axis_vec, error)
    if (allocated(error)) return
 
    call get_inverse_metric(periodic, lattice(:3, :3), red_lat, ginv, error)
@@ -284,7 +281,7 @@ pure subroutine get_ewald_trans(periodic, lattice, alpha, gam, rmax, dtrans, &
    rcut = get_dir_cutoff(min(alpha, gam), term_tol)
 
    ! Each half-space vector carries its +G/-G pair (2x the full-space single term)
-   gcut = get_rec_cutoff(ndim, alpha, measure, 0.5_wp * term_tol)
+   gcut = get_rec_cutoff(ndim, alpha, covolume, 0.5_wp * term_tol)
 
    ! Pair vectors shift the real-space sum within the periodic subspace by at most rmax
    call get_lattice_points(periodic, red_lat, rcut + rmax, tmp, error)
@@ -343,16 +340,13 @@ end function too_many_points
 
 
 !> Find the cutoff for an Ewald term
-pure function search_cutoff(get_term, alpha, measure, conv) result(cutoff)
+pure function search_cutoff(get_term, alpha, conv) result(cutoff)
 
    !> Procedure to evaluate the Ewald term
    procedure(get_term_gen) :: get_term
 
    !> Parameter of the Ewald summation
    real(wp), intent(in) :: alpha
-
-   !> Generalized cell measure (length, area, or volume)
-   real(wp), intent(in) :: measure
 
    !> Tolerance for a single term
    real(wp), intent(in) :: conv
@@ -365,7 +359,7 @@ pure function search_cutoff(get_term, alpha, measure, conv) result(cutoff)
    integer :: iter
 
    xr = eps
-   do while (get_term(xr, alpha, measure) > conv .and. xr <= 0.5_wp * huge(1.0_wp))
+   do while (get_term(xr, alpha) > conv .and. xr <= 0.5_wp * huge(1.0_wp))
       xr = 2.0_wp * xr
    end do
    xl = 0.5_wp * xr
@@ -373,7 +367,7 @@ pure function search_cutoff(get_term, alpha, measure, conv) result(cutoff)
    do iter = 1, niter
       if (xr - xl <= eps * xr) exit
       x = 0.5_wp * (xl + xr)
-      if (get_term(x, alpha, measure) > conv) then
+      if (get_term(x, alpha) > conv) then
          xl = x
       else
          xr = x
@@ -385,16 +379,13 @@ end function search_cutoff
 
 
 !> Returns the max. value of a term in the real space
-pure function get_dir_term(rr, alpha, measure) result(dval)
+pure function get_dir_term(rr, alpha) result(dval)
 
    !> Length of the real space vector
    real(wp), intent(in) :: rr
 
    !> Parameter of the Ewald summation
    real(wp), intent(in) :: alpha
-
-   !> Generalized cell measure (unused)
-   real(wp), intent(in) :: measure
 
    !> Real space term
    real(wp) :: dval
