@@ -27,7 +27,6 @@ module multicharge_ewald_pbc3d
    public :: get_rec_weights, get_amat_rec_3d, get_damat_rec_3d, get_hess_rec_3d
    public :: get_rec_term_3d
 
-   real(wp), parameter :: eps = sqrt(epsilon(0.0_wp))
    real(wp), parameter :: unity(3, 3) = reshape([ &
       & 1.0_wp, 0.0_wp, 0.0_wp, &
       & 0.0_wp, 1.0_wp, 0.0_wp, &
@@ -38,6 +37,8 @@ contains
 
 
 !> Reciprocal-space factors independent of the atom pair for half-space vectors.
+!> In full G /= 0 space each vector has weight (4*pi / vol) * exp(-G^2/(4*alpha^2)) / G^2;
+!> here fac = 8*pi / vol doubles each entry for its +G/-G antipodal pair.
 !> Prepare once per evaluation, requesting only the tensors needed by the caller.
 pure subroutine get_rec_weights(vol, alpha, trans, weight, strain, hess)
 
@@ -73,8 +74,6 @@ pure subroutine get_rec_weights(vol, alpha, trans, weight, strain, hess)
    do itr = 1, nrec
       vec = trans(:, itr)
       g2 = dot_product(vec, vec)
-      if (g2 < eps) cycle
-
       inv_g2 = 1.0_wp / g2
       w = fac * exp(-0.25_wp * g2 * inv_alp2) * inv_g2
       if (present(weight)) weight(itr) = w
@@ -178,8 +177,10 @@ pure subroutine get_hess_rec_3d(rij, trans, hess, rbox)
 end subroutine get_hess_rec_3d
 
 
-!> Maximum 3D reciprocal-space Ewald potential term at norm gg
-pure function get_rec_term_3d(gg, alpha, vol) result(rval)
+!> Covolume-scaled maximum full-space 3D reciprocal Ewald term at norm gg.
+!> The caller multiplies the target tolerance by the lattice covolume (and by 0.5
+!> for half-space sums).
+pure function get_rec_term_3d(gg, alpha) result(rval)
 
    !> Reciprocal-space vector norm
    real(wp), intent(in) :: gg
@@ -187,14 +188,10 @@ pure function get_rec_term_3d(gg, alpha, vol) result(rval)
    !> Ewald splitting parameter
    real(wp), intent(in) :: alpha
 
-   !> Unit cell volume
-   real(wp), intent(in) :: vol
-
-   !> Reciprocal term
+   !> Covolume-scaled full-space single-vector reciprocal potential bound
    real(wp) :: rval
 
-   ! Maximum value of the full reciprocal-space Ewald term for a given vector norm
-   rval = 4.0_wp * pi * exp(-0.25_wp * gg * gg / (alpha * alpha)) / (vol * gg * gg)
+   rval = 4.0_wp * pi * exp(-0.25_wp * gg * gg / (alpha * alpha)) / (gg * gg)
 
 end function get_rec_term_3d
 

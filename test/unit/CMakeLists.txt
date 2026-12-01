@@ -16,6 +16,7 @@
 # Unit testing
 set(
   tests
+  "ewald"
   "hessian"
   "model"
   "pbc"
