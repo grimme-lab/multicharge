@@ -35,8 +35,8 @@ module multicharge_ewald
    use mctc_env, only : error_type, wp
    use mctc_io, only : structure_type
    use mctc_wignerseitz, only : wignerseitz_cell
-   use multicharge_ewald_cutoff, only : build_ewald_trans, compute_alpha, &
-      & get_alpha, get_ewald_geometry
+   use multicharge_ewald_cutoff, only : compute_alpha, get_alpha, &
+      & get_ewald_geometry, get_ewald_trans
    use multicharge_ewald_pbc1d, only : get_amat_rec_1d, get_damat_rec_1d, &
       & get_hess_rec_1d
    use multicharge_ewald_pbc2d, only : get_amat_rec_2d, get_damat_rec_2d, &
@@ -112,12 +112,11 @@ subroutine get_ewald_setup(mol, wsc, gam, ewald, error)
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   logical :: mask(3)
    integer :: iat, jat, img
-   real(wp) :: red_lat(3, 3), rec_lat(3, 3), vec(3), v_par(3), r2, rmax2
+   real(wp) :: vec(3), v_par(3), r2, rmax2
 
-   call get_ewald_geometry(mol%lattice, mask, ewald%ndim, ewald%measure, &
-      & ewald%axis_vec, red_lat, rec_lat, error, mol%periodic)
+   call get_ewald_geometry(mol%lattice, ewald%ndim, ewald%measure, &
+      & ewald%axis_vec, error, mol%periodic)
    if (allocated(error)) return
 
    ewald%alpha = compute_alpha(ewald%ndim, ewald%measure)
@@ -149,8 +148,8 @@ subroutine get_ewald_setup(mol, wsc, gam, ewald, error)
    end do
    !$omp end parallel do
 
-   call build_ewald_trans(mask, ewald%ndim, ewald%measure, red_lat, rec_lat, &
-      & ewald%alpha, gam, sqrt(rmax2), ewald%dtrans, ewald%rtrans, error)
+   call get_ewald_trans(mol%lattice, ewald%alpha, gam, sqrt(rmax2), &
+      & ewald%dtrans, ewald%rtrans, error, mol%periodic)
 
 end subroutine get_ewald_setup
 

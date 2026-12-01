@@ -31,7 +31,7 @@ module multicharge_ewald_cutoff
    private
 
    public :: get_alpha, get_dir_cutoff, get_rec_cutoff, get_ewald_trans
-   public :: compute_alpha, get_ewald_geometry, build_ewald_trans
+   public :: compute_alpha, get_ewald_geometry
 
    real(wp), parameter :: twopi = 2.0_wp * pi
    real(wp), parameter :: sqrtpi = sqrt(pi)
@@ -91,13 +91,11 @@ subroutine get_alpha(lattice, alpha, error, periodic)
    !> Optional periodicity mask along each lattice axis (defaults to 3D)
    logical, intent(in), optional :: periodic(:)
 
-   logical :: mask(3)
    integer :: ndim
-   real(wp) :: measure, axis_vec(3), red_lat(3, 3), rec_lat(3, 3)
+   real(wp) :: measure, axis_vec(3)
 
    alpha = 0.0_wp
-   call get_ewald_geometry(lattice, mask, ndim, measure, axis_vec, red_lat, &
-      & rec_lat, error, periodic)
+   call get_ewald_geometry(lattice, ndim, measure, axis_vec, error, periodic)
    if (allocated(error)) return
 
    alpha = compute_alpha(ndim, measure)
@@ -122,15 +120,12 @@ pure function compute_alpha(ndim, measure) result(alpha)
 end function compute_alpha
 
 
-!> Extract active periodic subspace geometry, reduced basis, and reciprocal basis
-pure subroutine get_ewald_geometry(lattice, mask, ndim, measure, axis_vec, &
-   & red_lat, rec_lat, error, periodic)
+!> Extract active periodic subspace dimensionality, measure, and unit wire/normal axis
+pure subroutine get_ewald_geometry(lattice, ndim, measure, axis_vec, error, &
+   & periodic, mask_out, red_lat_out, rec_lat_out)
 
    !> Lattice vectors as columns (3, 3)
    real(wp), intent(in) :: lattice(:, :)
-
-   !> Normalized 3-element periodicity mask
-   logical, intent(out) :: mask(3)
 
    !> Number of active periodic dimensions (1, 2, or 3)
    integer, intent(out) :: ndim
@@ -141,27 +136,31 @@ pure subroutine get_ewald_geometry(lattice, mask, ndim, measure, axis_vec, &
    !> Unit wire direction (1D) or unit slab normal (2D); zero in 3D
    real(wp), intent(out) :: axis_vec(3)
 
-   !> Pairwise size-reduced active lattice vectors (zero in nonperiodic columns)
-   real(wp), intent(out) :: red_lat(3, 3)
-
-   !> Reciprocal lattice basis in the active periodic subspace (zero in inactive columns)
-   real(wp), intent(out) :: rec_lat(3, 3)
-
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
    !> Optional periodicity mask (1-element or 3-element; defaults to 3D)
    logical, intent(in), optional :: periodic(:)
 
-   integer :: p_axes(3), k
-   real(wp) :: lat_chk(3, 3), ginv(3, 3)
+   !> Optional normalized 3-element periodicity mask
+   logical, intent(out), optional :: mask_out(3)
 
-   mask(:) = .false.
+   !> Optional pairwise size-reduced active lattice vectors
+   real(wp), intent(out), optional :: red_lat_out(3, 3)
+
+   !> Optional reciprocal lattice basis in the active subspace
+   real(wp), intent(out), optional :: rec_lat_out(3, 3)
+
+   logical :: mask(3)
+   integer :: p_axes(3), k
+   real(wp) :: red_lat(3, 3), lat_chk(3, 3), ginv(3, 3)
+
    ndim = 0
    measure = 0.0_wp
    axis_vec(:) = 0.0_wp
-   red_lat(:, :) = 0.0_wp
-   rec_lat(:, :) = 0.0_wp
+   if (present(mask_out)) mask_out(:) = .false.
+   if (present(red_lat_out)) red_lat_out(:, :) = 0.0_wp
+   if (present(rec_lat_out)) rec_lat_out(:, :) = 0.0_wp
 
    if (present(periodic)) then
       call get_periodic_axes(periodic, ndim, p_axes)
@@ -176,7 +175,9 @@ pure subroutine get_ewald_geometry(lattice, mask, ndim, measure, axis_vec, &
       return
    end if
 
+   mask(:) = .false.
    mask(p_axes(:ndim)) = .true.
+   red_lat(:, :) = 0.0_wp
    do k = 1, ndim
       red_lat(:, p_axes(k)) = lattice(:3, p_axes(k))
    end do
@@ -201,7 +202,9 @@ pure subroutine get_ewald_geometry(lattice, mask, ndim, measure, axis_vec, &
    end if
    if (ndim < 3) axis_vec(:) = axis_vec / measure
 
-   rec_lat(:, :) = twopi * matmul(red_lat, ginv)
+   if (present(mask_out)) mask_out(:) = mask
+   if (present(red_lat_out)) red_lat_out(:, :) = red_lat
+   if (present(rec_lat_out)) rec_lat_out(:, :) = twopi * matmul(red_lat, ginv)
 
 end subroutine get_ewald_geometry
 
@@ -289,57 +292,8 @@ pure subroutine get_ewald_trans(lattice, alpha, gam, rmax, dtrans, rtrans, &
    logical, intent(in), optional :: periodic(:)
 
    logical :: mask(3)
-   integer :: ndim
+   integer :: ndim, rep(3), nrec, itr, ix, iy, iz, jy, jz
    real(wp) :: measure, axis_vec(3), red_lat(3, 3), rec_lat(3, 3)
-
-   call get_ewald_geometry(lattice, mask, ndim, measure, axis_vec, red_lat, &
-      & rec_lat, error, periodic)
-   if (allocated(error)) return
-
-   call build_ewald_trans(mask, ndim, measure, red_lat, rec_lat, alpha, gam, &
-      & rmax, dtrans, rtrans, error)
-
-end subroutine get_ewald_trans
-
-
-!> Build direct and half-space reciprocal translations from prepared lattice geometry
-pure subroutine build_ewald_trans(mask, ndim, measure, red_lat, rec_lat, alpha, &
-   & gam, rmax, dtrans, rtrans, error)
-
-   !> Normalized 3-element periodicity mask
-   logical, intent(in) :: mask(3)
-
-   !> Number of periodic dimensions (1, 2, or 3)
-   integer, intent(in) :: ndim
-
-   !> Generalized cell measure: length (1D), area (2D), or volume (3D)
-   real(wp), intent(in) :: measure
-
-   !> Reduced active real-space lattice vectors (zero in inactive columns)
-   real(wp), intent(in) :: red_lat(3, 3)
-
-   !> Reciprocal lattice basis in the active subspace (zero in inactive columns)
-   real(wp), intent(in) :: rec_lat(3, 3)
-
-   !> Parameter of the Ewald summation
-   real(wp), intent(in) :: alpha
-
-   !> Smallest Gaussian charge exponent of all pairs
-   real(wp), intent(in) :: gam
-
-   !> Largest projected length of the pair vectors
-   real(wp), intent(in) :: rmax
-
-   !> Real-space lattice translations
-   real(wp), allocatable, intent(out) :: dtrans(:, :)
-
-   !> Reciprocal lattice translations in a half space
-   real(wp), allocatable, intent(out) :: rtrans(:, :)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   integer :: rep(3), nrec, itr, ix, iy, iz, jy, jz
    real(wp) :: rcut, gcut, vec(3), extent(3)
    real(wp), allocatable :: tmp(:, :)
 
@@ -347,6 +301,10 @@ pure subroutine build_ewald_trans(mask, ndim, measure, red_lat, rec_lat, alpha, 
       call fatal_error(error, "Invalid Ewald cutoff parameters")
       return
    end if
+
+   call get_ewald_geometry(lattice, ndim, measure, axis_vec, error, periodic, &
+      & mask, red_lat, rec_lat)
+   if (allocated(error)) return
 
    ! The real-space kernel decays with the smaller of alpha and gam
    rcut = get_dir_cutoff(min(alpha, gam), term_tol)
@@ -392,7 +350,7 @@ pure subroutine build_ewald_trans(mask, ndim, measure, red_lat, rec_lat, alpha, 
    end do
    rtrans = tmp(:, :nrec)
 
-end subroutine build_ewald_trans
+end subroutine get_ewald_trans
 
 
 !> Check whether a lattice box of the given extents exceeds the integer range
