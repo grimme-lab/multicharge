@@ -115,8 +115,8 @@ subroutine get_ewald_setup(mol, wsc, gam, ewald, error)
    integer :: iat, jat, img
    real(wp) :: vec(3), v_par(3), r2, rmax2
 
-   call get_ewald_geometry(mol%lattice, ewald%ndim, ewald%measure, &
-      & ewald%axis_vec, error, mol%periodic)
+   call get_ewald_geometry(mol%periodic, mol%lattice, ewald%ndim, &
+      & ewald%measure, ewald%axis_vec, error)
    if (allocated(error)) return
 
    ewald%alpha = compute_alpha(ewald%ndim, ewald%measure)
@@ -148,8 +148,8 @@ subroutine get_ewald_setup(mol, wsc, gam, ewald, error)
    end do
    !$omp end parallel do
 
-   call get_ewald_trans(mol%lattice, ewald%alpha, gam, sqrt(rmax2), &
-      & ewald%dtrans, ewald%rtrans, error, mol%periodic)
+   call get_ewald_trans(mol%periodic, mol%lattice, ewald%alpha, gam, &
+      & sqrt(rmax2), ewald%dtrans, ewald%rtrans, error)
 
 end subroutine get_ewald_setup
 

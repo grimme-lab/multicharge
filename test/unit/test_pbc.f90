@@ -1603,8 +1603,8 @@ subroutine test_ewald_setup(error)
       return
    end if
 
-   call get_ewald_trans(lat_ref, a_2d, 0.25_wp, 2.0_wp, dtrans, rtrans, error, &
-      & periodic=[.true., .false., .true.])
+   call get_ewald_trans([.true., .false., .true.], lat_ref, a_2d, 0.25_wp, &
+      & 2.0_wp, dtrans, rtrans, error)
    if (allocated(error)) return
 
    if (maxval(abs(dtrans(2, :))) > 0.0_wp .or. maxval(abs(rtrans(2, :))) > 0.0_wp) then
@@ -1661,8 +1661,8 @@ subroutine test_ewald_setup(error)
    end if
 
    deallocate(expected)
-   call get_ewald_trans(lat_deg, 0.25_wp, 0.2_wp, 1.0_wp, dtrans, rtrans, expected, &
-      & periodic=[.true., .false., .true.])
+   call get_ewald_trans([.true., .false., .true.], lat_deg, 0.25_wp, 0.2_wp, &
+      & 1.0_wp, dtrans, rtrans, expected)
    if (.not. allocated(expected)) then
       call test_failed(error, "get_ewald_trans did not reject collinear 2D lattice vectors")
       return
@@ -1678,14 +1678,16 @@ subroutine test_ewald_setup(error)
 
    ! Invalid cutoff parameters and reciprocal-box integer overflow
    deallocate(expected)
-   call get_ewald_trans(lat_ref, -0.2_wp, 0.2_wp, 0.0_wp, dtrans, rtrans, expected)
+   call get_ewald_trans([.true., .true., .true.], lat_ref, -0.2_wp, 0.2_wp, &
+      & 0.0_wp, dtrans, rtrans, expected)
    if (.not. allocated(expected)) then
       call test_failed(error, "get_ewald_trans did not reject nonpositive alpha")
       return
    end if
 
    deallocate(expected)
-   call get_ewald_trans(lat_ref, 1.0e8_wp, 0.2_wp, 0.0_wp, dtrans, rtrans, expected)
+   call get_ewald_trans([.true., .true., .true.], lat_ref, 1.0e8_wp, 0.2_wp, &
+      & 0.0_wp, dtrans, rtrans, expected)
    if (.not. allocated(expected)) then
       call test_failed(error, "get_ewald_trans did not reject reciprocal overflow")
       return
@@ -1798,8 +1800,8 @@ subroutine check_alpha_invariance(error, mol)
       select type (raw => cache%raw)
       type is (eeq_cache)
          raw%ewald%alpha = alphas(ia)
-         call get_ewald_trans(mol%lattice, alphas(ia), gam_min, rmax, &
-            & raw%ewald%dtrans, raw%ewald%rtrans, error, mol%periodic)
+         call get_ewald_trans(mol%periodic, mol%lattice, alphas(ia), gam_min, &
+            & rmax, raw%ewald%dtrans, raw%ewald%rtrans, error)
          if (allocated(error)) return
       end select
 
