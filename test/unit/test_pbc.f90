@@ -1447,30 +1447,27 @@ subroutine test_ewald_setup(error)
    type(cache_container) :: c_near, c_far
    real(wp), allocatable :: dtrans(:, :), rtrans(:, :)
    real(wp) :: lat_deg(3, 3), xyz_2(3, 2), q(2)
-   real(wp) :: a_def, a_1, a_3, a_1d, a_2d
+   real(wp) :: a_1, a_3, a_1d, a_2d
    integer :: ndir_near, nrec_near, ndir_far, nrec_far
 
-   ! Omitted mask, 1-element [.true.], and 3-element [.true., .true., .true.] agree
-   call get_alpha(lat_ref, a_def, error)
+   ! 1-element [.true.] and 3-element [.true., .true., .true.] agree
+   call get_alpha([.true.], lat_ref, a_1, error)
    if (allocated(error)) return
 
-   call get_alpha(lat_ref, a_1, error, periodic=[.true.])
+   call get_alpha([.true., .true., .true.], lat_ref, a_3, error)
    if (allocated(error)) return
 
-   call get_alpha(lat_ref, a_3, error, periodic=[.true., .true., .true.])
-   if (allocated(error)) return
-
-   if (abs(a_def - a_3) > thr .or. abs(a_1 - a_3) > thr &
+   if (abs(a_1 - a_3) > thr &
       & .or. abs(a_3 - 1.25_wp * sqrt(pi) / 160.0_wp**(1.0_wp / 3.0_wp)) > thr) then
       call test_failed(error, "3D closed-form alpha mismatch")
       return
    end if
 
    ! Closed-form 1D and 2D alpha and subspace-restricted translations
-   call get_alpha(lat_ref, a_1d, error, periodic=[.false., .true., .false.])
+   call get_alpha([.false., .true., .false.], lat_ref, a_1d, error)
    if (allocated(error)) return
 
-   call get_alpha(lat_ref, a_2d, error, periodic=[.true., .false., .true.])
+   call get_alpha([.true., .false., .true.], lat_ref, a_2d, error)
    if (allocated(error)) return
 
    if (abs(a_1d - 0.5_wp * sqrt(pi) / 5.0_wp) > thr &
@@ -1519,7 +1516,7 @@ subroutine test_ewald_setup(error)
 
    ! Degenerate zero lattice
    lat_deg = 0.0_wp
-   call get_alpha(lat_deg, a_1, expected, periodic=[.true., .true., .true.])
+   call get_alpha([.true., .true., .true.], lat_deg, a_1, expected)
    if (.not. allocated(expected)) then
       call test_failed(error, "get_alpha did not report error for zero lattice")
       return
@@ -1530,7 +1527,7 @@ subroutine test_ewald_setup(error)
    lat_deg = 0.0_wp
    lat_deg(:, 1) = [4.0_wp, 1.0_wp, 0.0_wp]
    lat_deg(:, 3) = [8.0_wp, 2.0_wp, 0.0_wp]
-   call get_alpha(lat_deg, a_1, expected, periodic=[.true., .false., .true.])
+   call get_alpha([.true., .false., .true.], lat_deg, a_1, expected)
    if (.not. allocated(expected)) then
       call test_failed(error, "get_alpha did not reject collinear 2D lattice vectors")
       return
@@ -1546,7 +1543,7 @@ subroutine test_ewald_setup(error)
 
    ! Nonperiodic mask
    deallocate(expected)
-   call get_alpha(lat_ref, a_1, expected, periodic=[.false., .false., .false.])
+   call get_alpha([.false., .false., .false.], lat_ref, a_1, expected)
    if (.not. allocated(expected)) then
       call test_failed(error, "get_alpha did not reject nonperiodic mask")
       return

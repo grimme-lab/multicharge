@@ -30,8 +30,7 @@ module multicharge_ewald_cutoff
    implicit none
    private
 
-   public :: get_alpha, get_ewald_trans
-   public :: compute_alpha, get_ewald_geometry
+   public :: get_alpha, get_ewald_geometry, get_ewald_trans
 
    real(wp), parameter :: twopi = 2.0_wp * pi
    real(wp), parameter :: sqrtpi = sqrt(pi)
@@ -74,7 +73,10 @@ contains
 
 
 !> Ewald parameter balancing the cost of the real-space and reciprocal sums
-subroutine get_alpha(lattice, alpha, error, periodic)
+pure subroutine get_alpha(periodic, lattice, alpha, error)
+
+   !> Periodicity mask along each lattice axis (1-element or 3-element)
+   logical, intent(in) :: periodic(:)
 
    !> Lattice vectors
    real(wp), intent(in) :: lattice(:, :)
@@ -85,40 +87,16 @@ subroutine get_alpha(lattice, alpha, error, periodic)
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   !> Optional periodicity mask along each lattice axis (defaults to 3D)
-   logical, intent(in), optional :: periodic(:)
-
    integer :: ndim
    real(wp) :: covolume, axis_vec(3)
 
    alpha = 0.0_wp
-   if (present(periodic)) then
-      call get_ewald_geometry(periodic, lattice, ndim, covolume, axis_vec, error)
-   else
-      call get_ewald_geometry([.true.], lattice, ndim, covolume, axis_vec, error)
-   end if
+   call get_ewald_geometry(periodic, lattice, ndim, covolume, axis_vec, error)
    if (allocated(error)) return
-
-   alpha = compute_alpha(ndim, covolume)
-
-end subroutine get_alpha
-
-
-!> Closed-form Ewald splitting parameter from dimensionality and lattice covolume
-pure function compute_alpha(ndim, covolume) result(alpha)
-
-   !> Number of periodic dimensions (1, 2, or 3)
-   integer, intent(in) :: ndim
-
-   !> Lattice covolume: length (1D), area (2D), or volume (3D)
-   real(wp), intent(in) :: covolume
-
-   !> Ewald splitting parameter
-   real(wp) :: alpha
 
    alpha = alpha_scale(ndim) * sqrtpi / covolume**(1.0_wp / real(ndim, wp))
 
-end function compute_alpha
+end subroutine get_alpha
 
 
 !> Extract active periodic subspace dimensionality, covolume, and unit wire/normal axis

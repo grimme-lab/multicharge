@@ -35,8 +35,8 @@ module multicharge_ewald
    use mctc_env, only : error_type, wp
    use mctc_io, only : structure_type
    use mctc_wignerseitz, only : wignerseitz_cell
-   use multicharge_ewald_cutoff, only : compute_alpha, get_alpha, &
-      & get_ewald_geometry, get_ewald_trans
+   use multicharge_ewald_cutoff, only : get_alpha, get_ewald_geometry, &
+      & get_ewald_trans
    use multicharge_ewald_pbc1d, only : get_amat_rec_1d, get_damat_rec_1d, &
       & get_hess_rec_1d
    use multicharge_ewald_pbc2d, only : get_amat_rec_2d, get_damat_rec_2d, &
@@ -119,7 +119,8 @@ subroutine get_ewald_setup(mol, wsc, gam, ewald, error)
       & ewald%covolume, ewald%axis_vec, error)
    if (allocated(error)) return
 
-   ewald%alpha = compute_alpha(ewald%ndim, ewald%covolume)
+   call get_alpha(mol%periodic, mol%lattice, ewald%alpha, error)
+   if (allocated(error)) return
 
    ! Longest pair displacement projected onto the periodic subspace.
    ! Perpendicular separation is orthogonal to every lattice translation T,
