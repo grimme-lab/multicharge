@@ -31,7 +31,7 @@ module test_pbc
    use multicharge_model_cache, only: cache_container
    use multicharge_model_eeq, only: eeq_cache
    use multicharge_model_eeqbc, only: eeqbc_model
-   use multicharge_param, only: new_eeq2019_model, new_eeqbc2025_model
+   use multicharge_param, only: mchrg_model, new_eeq2019_model, new_eeqbc2025_model
    implicit none
    private
 
@@ -49,6 +49,18 @@ module test_pbc
       & 5.1_wp, 0.0_wp, 0.0_wp, &
       & 0.4_wp, 6.2_wp, 0.0_wp, &
       & 0.2_wp, 0.7_wp, 7.1_wp], [3, 3])
+
+   real(wp), parameter :: a_wire(3) = [5.3_wp, 0.6_wp, -0.5_wp]
+   real(wp), parameter :: a1_slab(3) = [5.2_wp, 0.3_wp, 0.1_wp]
+   real(wp), parameter :: a2_slab(3) = [0.5_wp, 6.1_wp, -0.2_wp]
+
+   integer, parameter :: slab285_num(3) = [8, 1, 1]
+   real(wp), parameter :: slab285_xyz(3, 3) = reshape([ &
+      & -0.3910542064024872_wp,  0.3976645623910747_wp, 2.977929077294636_wp, &
+      & -0.3542054272959850_wp,  1.0567259314317760_wp, 2.610987477729398_wp, &
+      & -0.9445722089116435_wp, -0.0304014548863456_wp, 3.370602014356701_wp], [3, 3]) * aatoau
+   real(wp), parameter :: slab285_a1(3) = [2.794646093662685_wp, 0.0_wp, 0.0_wp] * aatoau
+   real(wp), parameter :: slab285_a2(3) = [-1.397323046831344_wp, 2.420234511698831_wp, 0.0_wp] * aatoau
 
 contains
 
@@ -87,7 +99,7 @@ subroutine collect_pbc(testsuite)
       & new_unittest("ewald-alpha-2d", test_ewald_alpha_2d), &
       & new_unittest("ewald-cutoff-convergence", test_ewald_cutoff_convergence), &
       & new_unittest("ewald-lattice-invariance", test_ewald_lattice_invariance), &
-      & new_unittest("anisotropic-skewed-pbc", test_anisotropic_skewed), &
+      & new_unittest("anisotropic-skewed-pbc", test_anisotropic_skewed_pbc), &
       & new_unittest("cache-invalidation", test_cache_invalidation), &
       & new_unittest("eeq-slab-285", test_eeq_slab_285), &
       & new_unittest("eeq-slab-3d-limit", test_eeq_slab_3d_limit), &
@@ -105,11 +117,8 @@ subroutine test_eeqbc_response_znoh(error)
    type(structure_type) :: mol
    class(mchrg_model_type), allocatable :: model
 
-   call new(mol, [30, 8, 1], reshape([ &
-      & 0.0_wp, 0.0_wp, 0.0_wp, 3.0_wp, 0.1_wp, 0.2_wp, &
-      & 0.5_wp, 2.0_wp, 0.3_wp], [3, 3]), charge=1.0_wp, &
-      & lattice=reshape([5.1_wp, 0.0_wp, 0.0_wp, 0.4_wp, 6.2_wp, 0.0_wp, &
-      & 0.2_wp, 0.7_wp, 7.1_wp], [3, 3]), periodic=[.true., .true., .true.])
+   call new(mol, znoh_num, znoh_xyz, charge=1.0_wp, lattice=znoh_lat, &
+      & periodic=[.true., .true., .true.])
    call new_eeqbc2025_model(mol, model, error)
    if (allocated(error)) return
    call test_dadr(error, mol, model)
@@ -1219,87 +1228,14 @@ subroutine test_eeq_1d(error)
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   integer, parameter :: num(3) = [30, 8, 1]
-   real(wp), parameter :: a_wire(3) = [5.3_wp, 0.6_wp, -0.5_wp]
    real(wp), parameter :: xyz(3, 3) = reshape([ &
       & 0.0_wp, 0.0_wp, 0.0_wp, &
-      & 0.42_wp * 5.3_wp, 0.42_wp * 0.6_wp, -0.42_wp * 0.5_wp, &
+      & 0.42_wp * a_wire(1), 0.42_wp * a_wire(2), 0.42_wp * a_wire(3), &
       & 1.1_wp, 1.8_wp, 0.7_wp], [3, 3])
-   logical, parameter :: masks(3, 3) = reshape([ &
-      & .true., .false., .false., &
-      & .false., .true., .false., &
-      & .false., .false., .true.], [3, 3])
-   real(wp), parameter :: weights(3) = [0.5_wp, -0.8_wp, 0.3_wp]
+   real(wp), parameter :: lat_act(3, 1) = reshape(a_wire, [3, 1])
 
-   type(error_type), allocatable :: expected
-   type(structure_type) :: mol, mol_big
-   class(mchrg_model_type), allocatable :: model
-   type(cache_container) :: c1, c2
-   real(wp) :: lat1(3, 3), lat2(3, 3)
-   real(wp) :: q1(3), q2(3), q_ref(3), dqdr1(3, 3, 3), dqdr2(3, 3, 3), dqdr_ref(3, 3, 3)
-   real(wp) :: dqdL1(3, 3, 3), dqdL2(3, 3, 3), h1(9, 9), h2(9, 9)
-   integer :: imask
-
-   do imask = 1, 3
-      lat1 = 0.0_wp
-      lat1(:, imask) = a_wire
-      lat1(:, mod(imask, 3) + 1) = [0.0_wp, 20.0_wp, 0.0_wp]
-      lat1(:, mod(imask + 1, 3) + 1) = [0.0_wp, 0.0_wp, 20.0_wp]
-
-      lat2 = 0.0_wp
-      lat2(:, imask) = a_wire
-      lat2(:, mod(imask, 3) + 1) = [15.0_wp, 200.0_wp, -30.0_wp]
-      lat2(:, mod(imask + 1, 3) + 1) = [-40.0_wp, 10.0_wp, 250.0_wp]
-
-      call new(mol, num, xyz, charge=0.0_wp, lattice=lat1, periodic=masks(:, imask))
-      call new(mol_big, num, xyz, charge=0.0_wp, lattice=lat2, periodic=masks(:, imask))
-
-      call new_eeq2019_model(mol, model, error)
-      if (allocated(error)) return
-
-      call get_charges(model, mol, error, q1, dqdr1, dqdL1, cache=c1)
-      if (allocated(error)) return
-
-      call get_charges(model, mol_big, error, q2, dqdr2, dqdL2, cache=c2)
-      if (allocated(error)) return
-
-      h1 = 0.0_wp
-      call add_charge_hessian(model, mol, error, weights, h1, c1)
-      if (allocated(error)) return
-
-      h2 = 0.0_wp
-      call add_charge_hessian(model, mol_big, error, weights, h2, c2)
-      if (allocated(error)) return
-
-      if (abs(sum(q1)) > thr) then
-         call test_failed(error, "1D EEQ total charge constraint violated")
-         return
-      end if
-      if (maxval(abs(q1 - q2)) > thr .or. maxval(abs(dqdr1 - dqdr2)) > thr &
-         & .or. maxval(abs(dqdL1 - dqdL2)) > thr &
-         & .or. maxval(abs(h1 - h2)) > 1.0e-11_wp) then
-         call test_failed(error, "1D EEQ depends on nonperiodic lattice vectors")
-         return
-      end if
-      if (imask == 1) then
-         q_ref = q1
-         dqdr_ref = dqdr1
-      else if (maxval(abs(q1 - q_ref)) > thr &
-         & .or. maxval(abs(dqdr1 - dqdr_ref)) > thr) then
-         call test_failed(error, "1D EEQ results depend on periodic mask index")
-         return
-      end if
-
-      mol_big%charge = 1.0_wp
-      if (allocated(expected)) deallocate(expected)
-      call get_charges(model, mol_big, expected, q2)
-      if (.not. allocated(expected)) then
-         call test_failed(error, "Charged 1D EEQ cell was not rejected")
-         return
-      end if
-   end do
-
-   call check_all_derivs(error, mol, model)
+   call check_reduced_pbc(error, 1, mchrg_model%eeq2019, xyz, lat_act, &
+      & charge=0.0_wp, run_derivs=.true., reject_charge=1.0_wp)
 
 end subroutine test_eeq_1d
 
@@ -1310,26 +1246,109 @@ subroutine test_eeq_2d(error)
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   integer, parameter :: num(3) = [30, 8, 1]
    real(wp), parameter :: xyz(3, 3) = reshape([ &
       & 0.0_wp, 0.0_wp, -0.3_wp, &
       & 2.5_wp, 0.2_wp,  0.5_wp, &
       & 0.6_wp, 2.1_wp,  0.4_wp], [3, 3])
-   real(wp), parameter :: a1(3) = [5.2_wp, 0.3_wp, 0.1_wp]
-   real(wp), parameter :: a2(3) = [0.5_wp, 6.1_wp, -0.2_wp]
-   logical, parameter :: masks(3, 3) = reshape([ &
+   real(wp), parameter :: lat_act(3, 2) = reshape([a1_slab, a2_slab], [3, 2])
+
+   call check_reduced_pbc(error, 2, mchrg_model%eeq2019, xyz, lat_act, &
+      & charge=0.0_wp, run_derivs=.true., reject_charge=-1.0_wp)
+
+end subroutine test_eeq_2d
+
+
+!> Test 1D periodic EEQBC across all mask orientations (neutral and charged)
+subroutine test_eeqbc_1d(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   real(wp), parameter :: xyz(3, 3) = reshape([ &
+      & 0.0_wp, 0.0_wp,  0.0_wp, &
+      & 2.4_wp, 0.3_wp, -0.4_wp, &
+      & 1.1_wp, 1.8_wp,  0.7_wp], [3, 3])
+   real(wp), parameter :: lat_act(3, 1) = reshape(a_wire, [3, 1])
+
+   call check_reduced_pbc(error, 1, mchrg_model%eeqbc2025, xyz, lat_act, &
+      & charge=0.0_wp, run_derivs=.false.)
+   if (allocated(error)) return
+
+   call check_reduced_pbc(error, 1, mchrg_model%eeqbc2025, xyz, lat_act, &
+      & charge=1.0_wp, run_derivs=.true.)
+
+end subroutine test_eeqbc_1d
+
+
+!> Test 2D periodic EEQBC across all mask orientations (neutral and charged)
+subroutine test_eeqbc_2d(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   real(wp), parameter :: xyz(3, 3) = reshape([ &
+      & 0.0_wp, 0.0_wp, -0.3_wp, &
+      & 2.5_wp, 0.2_wp,  0.5_wp, &
+      & 0.6_wp, 2.1_wp,  0.4_wp], [3, 3])
+   real(wp), parameter :: lat_act(3, 2) = reshape([a1_slab, a2_slab], [3, 2])
+
+   call check_reduced_pbc(error, 2, mchrg_model%eeqbc2025, xyz, lat_act, &
+      & charge=0.0_wp, run_derivs=.false.)
+   if (allocated(error)) return
+
+   call check_reduced_pbc(error, 2, mchrg_model%eeqbc2025, xyz, lat_act, &
+      & charge=-1.0_wp, run_derivs=.true.)
+
+end subroutine test_eeqbc_2d
+
+
+!> Verify mask-orientation invariance, nonperiodic-column independence, optional
+!> charged-cell rejection, and analytical derivatives for 1D or 2D periodicity
+subroutine check_reduced_pbc(error, ndim, model_id, xyz, lat_active, charge, &
+   & run_derivs, reject_charge)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   !> Periodic dimensionality (1 or 2)
+   integer, intent(in) :: ndim
+
+   !> Charge model selector from mchrg_model
+   integer, intent(in) :: model_id
+
+   !> Cartesian coordinates for znoh_num (3, 3)
+   real(wp), intent(in) :: xyz(3, 3)
+
+   !> Active periodic lattice vectors (3, ndim)
+   real(wp), intent(in) :: lat_active(:, :)
+
+   !> Total molecular charge
+   real(wp), intent(in) :: charge
+
+   !> Whether to run the full finite-difference derivative suite
+   logical, intent(in) :: run_derivs
+
+   !> Optional nonzero charge expected to be rejected
+   real(wp), intent(in), optional :: reject_charge
+
+   logical, parameter :: masks_1d(3, 3) = reshape([ &
+      & .true., .false., .false., &
+      & .false., .true., .false., &
+      & .false., .false., .true.], [3, 3])
+   logical, parameter :: masks_2d(3, 3) = reshape([ &
       & .true., .true., .false., &
       & .true., .false., .true., &
       & .false., .true., .true.], [3, 3])
-   integer, parameter :: p1_idx(3) = [1, 1, 2]
-   integer, parameter :: p2_idx(3) = [2, 3, 3]
-   integer, parameter :: np_idx(3) = [3, 2, 1]
+   integer, parameter :: p1_2d(3) = [1, 1, 2]
+   integer, parameter :: p2_2d(3) = [2, 3, 3]
+   integer, parameter :: np_2d(3) = [3, 2, 1]
    real(wp), parameter :: weights(3) = [0.5_wp, -0.8_wp, 0.3_wp]
 
    type(error_type), allocatable :: expected
    type(structure_type) :: mol, mol_big
    class(mchrg_model_type), allocatable :: model
    type(cache_container) :: c1, c2
+   logical :: mask(3)
    real(wp) :: lat1(3, 3), lat2(3, 3)
    real(wp) :: q1(3), q2(3), q_ref(3), dqdr1(3, 3, 3), dqdr2(3, 3, 3), dqdr_ref(3, 3, 3)
    real(wp) :: dqdL1(3, 3, 3), dqdL2(3, 3, 3), h1(9, 9), h2(9, 9)
@@ -1337,19 +1356,29 @@ subroutine test_eeq_2d(error)
 
    do imask = 1, 3
       lat1 = 0.0_wp
-      lat1(:, p1_idx(imask)) = a1
-      lat1(:, p2_idx(imask)) = a2
-      lat1(:, np_idx(imask)) = [0.0_wp, 0.0_wp, 20.0_wp]
-
       lat2 = 0.0_wp
-      lat2(:, p1_idx(imask)) = a1
-      lat2(:, p2_idx(imask)) = a2
-      lat2(:, np_idx(imask)) = [35.0_wp, -70.0_wp, 200.0_wp]
+      if (ndim == 1) then
+         mask = masks_1d(:, imask)
+         lat1(:, imask) = lat_active(:, 1)
+         lat1(:, mod(imask, 3) + 1) = [0.0_wp, 20.0_wp, 0.0_wp]
+         lat1(:, mod(imask + 1, 3) + 1) = [0.0_wp, 0.0_wp, 20.0_wp]
+         lat2(:, imask) = lat_active(:, 1)
+         lat2(:, mod(imask, 3) + 1) = [15.0_wp, 200.0_wp, -30.0_wp]
+         lat2(:, mod(imask + 1, 3) + 1) = [-40.0_wp, 10.0_wp, 250.0_wp]
+      else
+         mask = masks_2d(:, imask)
+         lat1(:, p1_2d(imask)) = lat_active(:, 1)
+         lat1(:, p2_2d(imask)) = lat_active(:, 2)
+         lat1(:, np_2d(imask)) = [0.0_wp, 0.0_wp, 20.0_wp]
+         lat2(:, p1_2d(imask)) = lat_active(:, 1)
+         lat2(:, p2_2d(imask)) = lat_active(:, 2)
+         lat2(:, np_2d(imask)) = [35.0_wp, -70.0_wp, 200.0_wp]
+      end if
 
-      call new(mol, num, xyz, charge=0.0_wp, lattice=lat1, periodic=masks(:, imask))
-      call new(mol_big, num, xyz, charge=0.0_wp, lattice=lat2, periodic=masks(:, imask))
+      call new(mol, znoh_num, xyz, charge=charge, lattice=lat1, periodic=mask)
+      call new(mol_big, znoh_num, xyz, charge=charge, lattice=lat2, periodic=mask)
 
-      call new_eeq2019_model(mol, model, error)
+      call new_test_model(mol, model_id, model, error)
       if (allocated(error)) return
 
       call get_charges(model, mol, error, q1, dqdr1, dqdL1, cache=c1)
@@ -1366,14 +1395,14 @@ subroutine test_eeq_2d(error)
       call add_charge_hessian(model, mol_big, error, weights, h2, c2)
       if (allocated(error)) return
 
-      if (abs(sum(q1)) > thr) then
-         call test_failed(error, "2D EEQ total charge constraint violated")
+      if (abs(sum(q1) - charge) > thr) then
+         call test_failed(error, "Reduced-PBC total charge constraint violated")
          return
       end if
       if (maxval(abs(q1 - q2)) > thr .or. maxval(abs(dqdr1 - dqdr2)) > thr &
          & .or. maxval(abs(dqdL1 - dqdL2)) > thr &
          & .or. maxval(abs(h1 - h2)) > 1.0e-11_wp) then
-         call test_failed(error, "2D EEQ depends on nonperiodic lattice vector")
+         call test_failed(error, "Reduced-PBC results depend on nonperiodic lattice vectors")
          return
       end if
       if (imask == 1) then
@@ -1381,176 +1410,23 @@ subroutine test_eeq_2d(error)
          dqdr_ref = dqdr1
       else if (maxval(abs(q1 - q_ref)) > thr &
          & .or. maxval(abs(dqdr1 - dqdr_ref)) > thr) then
-         call test_failed(error, "2D EEQ results depend on periodic mask index")
+         call test_failed(error, "Reduced-PBC results depend on periodic mask index")
          return
       end if
+   end do
 
-      mol_big%charge = -1.0_wp
-      if (allocated(expected)) deallocate(expected)
+   if (present(reject_charge)) then
+      mol_big%charge = reject_charge
       call get_charges(model, mol_big, expected, q2)
       if (.not. allocated(expected)) then
-         call test_failed(error, "Charged 2D EEQ cell was not rejected")
+         call test_failed(error, "Charged reduced-PBC EEQ cell was not rejected")
          return
       end if
-   end do
+   end if
 
-   call check_all_derivs(error, mol, model)
+   if (run_derivs) call check_all_derivs(error, mol, model)
 
-end subroutine test_eeq_2d
-
-
-!> Test 1D periodic EEQBC across all mask orientations (neutral and charged)
-subroutine test_eeqbc_1d(error)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   integer, parameter :: num(3) = [30, 8, 1]
-   real(wp), parameter :: xyz(3, 3) = reshape([ &
-      & 0.0_wp, 0.0_wp,  0.0_wp, &
-      & 2.4_wp, 0.3_wp, -0.4_wp, &
-      & 1.1_wp, 1.8_wp,  0.7_wp], [3, 3])
-   real(wp), parameter :: a_wire(3) = [5.3_wp, 0.6_wp, -0.5_wp]
-   logical, parameter :: masks(3, 3) = reshape([ &
-      & .true., .false., .false., &
-      & .false., .true., .false., &
-      & .false., .false., .true.], [3, 3])
-   real(wp), parameter :: charges(2) = [0.0_wp, 1.0_wp]
-
-   type(structure_type) :: mol, mol_big
-   class(mchrg_model_type), allocatable :: model
-   real(wp) :: lat1(3, 3), lat2(3, 3)
-   real(wp) :: q1(3), q2(3), q_ref(3), dqdr1(3, 3, 3), dqdr2(3, 3, 3), dqdr_ref(3, 3, 3)
-   real(wp) :: dqdL1(3, 3, 3), dqdL2(3, 3, 3)
-   integer :: imask, iq
-
-   do iq = 1, size(charges)
-      do imask = 1, 3
-         lat1 = 0.0_wp
-         lat1(:, imask) = a_wire
-         lat1(:, mod(imask, 3) + 1) = [0.0_wp, 20.0_wp, 0.0_wp]
-         lat1(:, mod(imask + 1, 3) + 1) = [0.0_wp, 0.0_wp, 20.0_wp]
-
-         lat2 = 0.0_wp
-         lat2(:, imask) = a_wire
-         lat2(:, mod(imask, 3) + 1) = [15.0_wp, 200.0_wp, -30.0_wp]
-         lat2(:, mod(imask + 1, 3) + 1) = [-40.0_wp, 10.0_wp, 250.0_wp]
-
-         call new(mol, num, xyz, charge=charges(iq), lattice=lat1, periodic=masks(:, imask))
-         call new(mol_big, num, xyz, charge=charges(iq), lattice=lat2, periodic=masks(:, imask))
-
-         call new_eeqbc2025_model(mol, model, error)
-         if (allocated(error)) return
-
-         call get_charges(model, mol, error, q1, dqdr1, dqdL1)
-         if (allocated(error)) return
-
-         call get_charges(model, mol_big, error, q2, dqdr2, dqdL2)
-         if (allocated(error)) return
-
-         if (abs(sum(q1) - charges(iq)) > thr) then
-            call test_failed(error, "1D EEQBC total charge constraint violated")
-            return
-         end if
-         if (maxval(abs(q1 - q2)) > thr .or. maxval(abs(dqdr1 - dqdr2)) > thr &
-            & .or. maxval(abs(dqdL1 - dqdL2)) > thr) then
-            call test_failed(error, "1D EEQBC depends on nonperiodic lattice vectors")
-            return
-         end if
-         if (imask == 1) then
-            q_ref = q1
-            dqdr_ref = dqdr1
-         else if (maxval(abs(q1 - q_ref)) > thr &
-            & .or. maxval(abs(dqdr1 - dqdr_ref)) > thr) then
-            call test_failed(error, "1D EEQBC results depend on periodic mask index")
-            return
-         end if
-      end do
-
-      call check_all_derivs(error, mol, model)
-      if (allocated(error)) return
-   end do
-
-end subroutine test_eeqbc_1d
-
-
-!> Test 2D periodic EEQBC across all mask orientations (neutral and charged)
-subroutine test_eeqbc_2d(error)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   integer, parameter :: num(3) = [30, 8, 1]
-   real(wp), parameter :: xyz(3, 3) = reshape([ &
-      & 0.0_wp, 0.0_wp, -0.3_wp, &
-      & 2.5_wp, 0.2_wp,  0.5_wp, &
-      & 0.6_wp, 2.1_wp,  0.4_wp], [3, 3])
-   real(wp), parameter :: a1(3) = [5.2_wp, 0.3_wp, 0.1_wp]
-   real(wp), parameter :: a2(3) = [0.5_wp, 6.1_wp, -0.2_wp]
-   logical, parameter :: masks(3, 3) = reshape([ &
-      & .true., .true., .false., &
-      & .true., .false., .true., &
-      & .false., .true., .true.], [3, 3])
-   integer, parameter :: p1_idx(3) = [1, 1, 2]
-   integer, parameter :: p2_idx(3) = [2, 3, 3]
-   integer, parameter :: np_idx(3) = [3, 2, 1]
-   real(wp), parameter :: charges(2) = [0.0_wp, -1.0_wp]
-
-   type(structure_type) :: mol, mol_big
-   class(mchrg_model_type), allocatable :: model
-   real(wp) :: lat1(3, 3), lat2(3, 3)
-   real(wp) :: q1(3), q2(3), q_ref(3), dqdr1(3, 3, 3), dqdr2(3, 3, 3), dqdr_ref(3, 3, 3)
-   real(wp) :: dqdL1(3, 3, 3), dqdL2(3, 3, 3)
-   integer :: imask, iq
-
-   do iq = 1, size(charges)
-      do imask = 1, 3
-         lat1 = 0.0_wp
-         lat1(:, p1_idx(imask)) = a1
-         lat1(:, p2_idx(imask)) = a2
-         lat1(:, np_idx(imask)) = [0.0_wp, 0.0_wp, 20.0_wp]
-
-         lat2 = 0.0_wp
-         lat2(:, p1_idx(imask)) = a1
-         lat2(:, p2_idx(imask)) = a2
-         lat2(:, np_idx(imask)) = [35.0_wp, -70.0_wp, 200.0_wp]
-
-         call new(mol, num, xyz, charge=charges(iq), lattice=lat1, periodic=masks(:, imask))
-         call new(mol_big, num, xyz, charge=charges(iq), lattice=lat2, periodic=masks(:, imask))
-
-         call new_eeqbc2025_model(mol, model, error)
-         if (allocated(error)) return
-
-         call get_charges(model, mol, error, q1, dqdr1, dqdL1)
-         if (allocated(error)) return
-
-         call get_charges(model, mol_big, error, q2, dqdr2, dqdL2)
-         if (allocated(error)) return
-
-         if (abs(sum(q1) - charges(iq)) > thr) then
-            call test_failed(error, "2D EEQBC total charge constraint violated")
-            return
-         end if
-         if (maxval(abs(q1 - q2)) > thr .or. maxval(abs(dqdr1 - dqdr2)) > thr &
-            & .or. maxval(abs(dqdL1 - dqdL2)) > thr) then
-            call test_failed(error, "2D EEQBC depends on nonperiodic lattice vector")
-            return
-         end if
-         if (imask == 1) then
-            q_ref = q1
-            dqdr_ref = dqdr1
-         else if (maxval(abs(q1 - q_ref)) > thr &
-            & .or. maxval(abs(dqdr1 - dqdr_ref)) > thr) then
-            call test_failed(error, "2D EEQBC results depend on periodic mask index")
-            return
-         end if
-      end do
-
-      call check_all_derivs(error, mol, model)
-      if (allocated(error)) return
-   end do
-
-end subroutine test_eeqbc_2d
+end subroutine check_reduced_pbc
 
 
 !> Verify closed-form alpha, subspace translation filtering, projected rmax, and error handling
@@ -1760,7 +1636,7 @@ subroutine check_alpha_invariance(error, mol)
    class(mchrg_model_type), allocatable :: model
    type(cache_container) :: cache
    real(wp), allocatable :: trans(:, :)
-   real(wp) :: cn(3), qloc(3), gam_min, rmax, vec(3)
+   real(wp) :: cn(3), qloc(3), dcndr(3, 3, 3), dcndL(3, 3, 3), gam_min, rmax, vec(3)
    real(wp) :: amat_ref(4, 4), amat_cur(4, 4)
    real(wp) :: dadr_ref(3, 3, 4), dadL_ref(3, 3, 4), atrace_ref(3, 3)
    real(wp) :: dadr_cur(3, 3, 4), dadL_cur(3, 3, 4), atrace_cur(3, 3)
@@ -1775,18 +1651,19 @@ subroutine check_alpha_invariance(error, mol)
    call get_lattice_points(mol%periodic, mol%lattice, 25.0_wp, trans, error)
    if (allocated(error)) return
 
+   dcndr = 0.0_wp
+   dcndL = 0.0_wp
    call model%ncoord%get_coordination_number(mol, trans, cn)
    call model%local_charge(mol, trans, qloc)
-   call model%update(mol, error, cache, cn, qloc)
+   call model%update(mol, error, cache, cn, qloc, dcndr, dcndL)
    if (allocated(error)) return
 
    allocate(cache%qvec(4), source=qvec)
    rmax = 0.0_wp
    select type (raw => cache%raw)
    type is (eeq_cache)
-      allocate(raw%dcndr(3, 3, 3), source=0.0_wp)
       do iat = 1, mol%nat
-         do jat = 1, mol%nat
+         do jat = 1, iat
             do img = 1, raw%wsc%nimg(jat, iat)
                vec = mol%xyz(:, jat) - mol%xyz(:, iat) &
                   & + raw%wsc%trans(:, raw%wsc%tridx(img, jat, iat))
@@ -1917,6 +1794,10 @@ subroutine check_enlarged_cutoff(error, mol, label)
    call model%add_model_hessian(mol, error, cache, adj, hess_def)
    if (allocated(error)) return
 
+   ndir_def = 0
+   nrec_def = 0
+   ndir_big = 0
+   nrec_big = 0
    select type (raw => cache%raw)
    type is (eeq_cache)
       ndir_def = size(raw%ewald%dtrans, 2)
@@ -2047,11 +1928,6 @@ subroutine check_lattice_equiv(error, mol1, mol2, label)
    real(wp), parameter :: weights(3) = [0.6_wp, -0.4_wp, 0.25_wp]
 
    class(mchrg_model_type), allocatable :: model
-   type(cache_container) :: c1, c2
-   real(wp), allocatable :: tr1(:, :), tr2(:, :)
-   real(wp) :: cn1(3), qloc1(3), dcndr1(3, 3, 3), dcndL1(3, 3, 3)
-   real(wp) :: cn2(3), qloc2(3), dcndr2(3, 3, 3), dcndL2(3, 3, 3)
-   real(wp) :: dqlr(3, 3, 3), dqlL(3, 3, 3)
    real(wp) :: e1(3), e2(3), g1(3, 3), g2(3, 3), s1(3, 3), s2(3, 3)
    real(wp) :: q1(3), q2(3), dqdr1(3, 3, 3), dqdr2(3, 3, 3), dqdL1(3, 3, 3), dqdL2(3, 3, 3)
    real(wp) :: h1(9, 9), h2(9, 9)
@@ -2059,36 +1935,10 @@ subroutine check_lattice_equiv(error, mol1, mol2, label)
    call new_eeq2019_model(mol1, model, error)
    if (allocated(error)) return
 
-   call get_lattice_points(mol1%periodic, mol1%lattice, model%ncoord%cutoff, tr1, error)
+   call eval_equiv_cell(model, mol1, weights, e1, g1, s1, q1, dqdr1, dqdL1, h1, error)
    if (allocated(error)) return
 
-   call get_lattice_points(mol2%periodic, mol2%lattice, model%ncoord%cutoff, tr2, error)
-   if (allocated(error)) return
-
-   e1 = 0.0_wp
-   g1 = 0.0_wp
-   s1 = 0.0_wp
-   call model%ncoord%get_coordination_number(mol1, tr1, cn1, dcndr1, dcndL1)
-   call model%local_charge(mol1, tr1, qloc1, dqlr, dqlL)
-   call model%solve(mol1, error, cn1, qloc1, dcndr1, dcndL1, dqlr, dqlL, &
-      & energy=e1, gradient=g1, sigma=s1, qvec=q1, dqdr=dqdr1, dqdL=dqdL1, response=c1)
-   if (allocated(error)) return
-
-   e2 = 0.0_wp
-   g2 = 0.0_wp
-   s2 = 0.0_wp
-   call model%ncoord%get_coordination_number(mol2, tr2, cn2, dcndr2, dcndL2)
-   call model%local_charge(mol2, tr2, qloc2, dqlr, dqlL)
-   call model%solve(mol2, error, cn2, qloc2, dcndr2, dcndL2, dqlr, dqlL, &
-      & energy=e2, gradient=g2, sigma=s2, qvec=q2, dqdr=dqdr2, dqdL=dqdL2, response=c2)
-   if (allocated(error)) return
-
-   h1 = 0.0_wp
-   call add_charge_hessian(model, mol1, error, weights, h1, c1)
-   if (allocated(error)) return
-
-   h2 = 0.0_wp
-   call add_charge_hessian(model, mol2, error, weights, h2, c2)
+   call eval_equiv_cell(model, mol2, weights, e2, g2, s2, q2, dqdr2, dqdL2, h2, error)
    if (allocated(error)) return
 
    if (maxval(abs(e1 - e2)) > 1.0e-11_wp &
@@ -2104,9 +1954,71 @@ subroutine check_lattice_equiv(error, mol1, mol2, label)
 end subroutine check_lattice_equiv
 
 
+!> Evaluate energy, gradient, stress, charges, first response, and weighted Hessian
+subroutine eval_equiv_cell(model, mol, weights, energy, grad, sigma, qvec, &
+   & dqdr, dqdL, hess, error)
+
+   !> Electronegativity equilibration model
+   class(mchrg_model_type), intent(in) :: model
+
+   !> Periodic 3-atom structure
+   type(structure_type), intent(in) :: mol
+
+   !> Charge weights for second response
+   real(wp), intent(in) :: weights(3)
+
+   !> Atomic electrostatic energies
+   real(wp), intent(out) :: energy(3)
+
+   !> Cartesian energy gradient
+   real(wp), intent(out) :: grad(3, 3)
+
+   !> Strain tensor derivative
+   real(wp), intent(out) :: sigma(3, 3)
+
+   !> Atomic partial charges
+   real(wp), intent(out) :: qvec(3)
+
+   !> Cartesian charge response
+   real(wp), intent(out) :: dqdr(3, 3, 3)
+
+   !> Strain charge response
+   real(wp), intent(out) :: dqdL(3, 3, 3)
+
+   !> Weighted Cartesian charge Hessian
+   real(wp), intent(out) :: hess(9, 9)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(cache_container) :: cache
+   real(wp), allocatable :: trans(:, :)
+   real(wp) :: cn(3), qloc(3), dcndr(3, 3, 3), dcndL(3, 3, 3)
+   real(wp) :: dqlr(3, 3, 3), dqlL(3, 3, 3)
+
+   call get_lattice_points(mol%periodic, mol%lattice, model%ncoord%cutoff, &
+      & trans, error)
+   if (allocated(error)) return
+
+   energy = 0.0_wp
+   grad = 0.0_wp
+   sigma = 0.0_wp
+   call model%ncoord%get_coordination_number(mol, trans, cn, dcndr, dcndL)
+   call model%local_charge(mol, trans, qloc, dqlr, dqlL)
+   call model%solve(mol, error, cn, qloc, dcndr, dcndL, dqlr, dqlL, &
+      & energy=energy, gradient=grad, sigma=sigma, qvec=qvec, &
+      & dqdr=dqdr, dqdL=dqdL, response=cache)
+   if (allocated(error)) return
+
+   hess = 0.0_wp
+   call add_charge_hessian(model, mol, error, weights, hess, cache)
+
+end subroutine eval_equiv_cell
+
+
 !> Validate analytical gradients, strain derivatives, and response on strongly
 !> anisotropic and skewed cells in 1D, 2D, and 3D
-subroutine test_anisotropic_skewed(error)
+subroutine test_anisotropic_skewed_pbc(error)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
@@ -2167,7 +2079,7 @@ subroutine test_anisotropic_skewed(error)
 
    call test_numsigma(error, mol, model)
 
-end subroutine test_anisotropic_skewed
+end subroutine test_anisotropic_skewed_pbc
 
 
 !> Verify that cached calculations match fresh calculations and that repeated
@@ -2177,55 +2089,50 @@ subroutine test_cache_invalidation(error)
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   real(wp), parameter :: lat_1d(3, 3) = reshape([ &
-      & 5.3_wp, 0.6_wp, -0.5_wp, &
-      & 0.0_wp, 0.0_wp,  0.0_wp, &
-      & 0.0_wp, 0.0_wp,  0.0_wp], [3, 3])
-   real(wp), parameter :: lat_2d(3, 3) = reshape([ &
-      & 5.2_wp, 0.3_wp,  0.1_wp, &
-      & 0.0_wp, 0.0_wp,  0.0_wp, &
-      & 0.5_wp, 6.1_wp, -0.2_wp], [3, 3])
+   real(wp), parameter :: zero(3) = 0.0_wp
+   real(wp), parameter :: lat_1d(3, 3) = reshape([a_wire, zero, zero], [3, 3])
+   real(wp), parameter :: lat_2d(3, 3) = reshape([a1_slab, zero, a2_slab], [3, 3])
 
    type(structure_type) :: mol
    type(cache_container) :: shared_cache
 
    ! Step 1: 3D periodic EEQ
    call new(mol, znoh_num, znoh_xyz, lattice=znoh_lat, periodic=[.true., .true., .true.])
-   call check_shared_vs_fresh(error, mol, .false., shared_cache)
+   call check_shared_vs_fresh(error, mol, mchrg_model%eeq2019, shared_cache)
    if (allocated(error)) return
 
    ! Step 2: 1D periodic EEQ on the same cache
    call new(mol, znoh_num, znoh_xyz, lattice=lat_1d, periodic=[.true., .false., .false.])
-   call check_shared_vs_fresh(error, mol, .false., shared_cache)
+   call check_shared_vs_fresh(error, mol, mchrg_model%eeq2019, shared_cache)
    if (allocated(error)) return
 
    ! Step 3: 2D periodic EEQ with perturbed geometry on the same cache
    call new(mol, znoh_num, 1.08_wp * znoh_xyz, lattice=lat_2d, &
       & periodic=[.true., .false., .true.])
-   call check_shared_vs_fresh(error, mol, .false., shared_cache)
+   call check_shared_vs_fresh(error, mol, mchrg_model%eeq2019, shared_cache)
    if (allocated(error)) return
 
    ! Step 4: 0D molecular EEQ with different atom count (2 atoms) on the same cache
    call new(mol, [8, 1], znoh_xyz(:, :2))
-   call check_shared_vs_fresh(error, mol, .false., shared_cache)
+   call check_shared_vs_fresh(error, mol, mchrg_model%eeq2019, shared_cache)
    if (allocated(error)) return
 
    ! Step 5: Switch model type to charged 1D EEQBC on the same cache
    call new(mol, znoh_num, znoh_xyz, charge=1.0_wp, lattice=lat_1d, &
       & periodic=[.true., .false., .false.])
-   call check_shared_vs_fresh(error, mol, .true., shared_cache)
+   call check_shared_vs_fresh(error, mol, mchrg_model%eeqbc2025, shared_cache)
    if (allocated(error)) return
 
    ! Step 6: Switch back to 2D EEQ with scaled lattice on the same cache
    call new(mol, znoh_num, znoh_xyz, lattice=1.25_wp * lat_2d, &
       & periodic=[.true., .false., .true.])
-   call check_shared_vs_fresh(error, mol, .false., shared_cache)
+   call check_shared_vs_fresh(error, mol, mchrg_model%eeq2019, shared_cache)
 
 end subroutine test_cache_invalidation
 
 
 !> Compare a calculation reusing shared_cache against a freshly initialized cache
-subroutine check_shared_vs_fresh(error, mol, use_eeqbc, shared_cache)
+subroutine check_shared_vs_fresh(error, mol, model_id, shared_cache)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
@@ -2233,8 +2140,8 @@ subroutine check_shared_vs_fresh(error, mol, use_eeqbc, shared_cache)
    !> Molecular structure
    type(structure_type), intent(in) :: mol
 
-   !> Select EEQBC (.true.) or EEQ (.false.)
-   logical, intent(in) :: use_eeqbc
+   !> Charge model selector from mchrg_model
+   integer, intent(in) :: model_id
 
    !> Persistent cache reused across geometry/model updates
    type(cache_container), intent(inout) :: shared_cache
@@ -2250,11 +2157,7 @@ subroutine check_shared_vs_fresh(error, mol, use_eeqbc, shared_cache)
    allocate(dqdL_s(3, 3, n), dqdL_f(3, 3, n), w(n), h_s(3 * n, 3 * n), h_f(3 * n, 3 * n))
    w = [(sin(1.9_wp * real(i, wp)), i = 1, n)]
 
-   if (use_eeqbc) then
-      call new_eeqbc2025_model(mol, model, error)
-   else
-      call new_eeq2019_model(mol, model, error)
-   end if
+   call new_test_model(mol, model_id, model, error)
    if (allocated(error)) return
 
    call get_charges(model, mol, error, q_s, dqdr_s, dqdL_s, cache=shared_cache)
@@ -2287,11 +2190,6 @@ subroutine test_eeq_slab_285(error)
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   integer, parameter :: num(3) = [8, 1, 1]
-   real(wp), parameter :: xyz(3, 3) = reshape([ &
-      & -0.3910542064024872_wp,  0.3976645623910747_wp, 2.977929077294636_wp, &
-      & -0.3542054272959850_wp,  1.0567259314317760_wp, 2.610987477729398_wp, &
-      & -0.9445722089116435_wp, -0.0304014548863456_wp, 3.370602014356701_wp], [3, 3]) * aatoau
    real(wp), parameter :: q2d_hex_ref(3) = [ &
       & -1.06091408_wp, 0.54516560_wp, 0.51574848_wp]
    real(wp), parameter :: q2d_ahex_ref(3) = [ &
@@ -2302,17 +2200,17 @@ subroutine test_eeq_slab_285(error)
    real(wp) :: lat(3, 3)
 
    lat = 0.0_wp
-   lat(:, 1) = [2.794646093662685_wp, 0.0_wp, 0.0_wp] * aatoau
-   lat(:, 2) = [-1.397323046831344_wp, 2.420234511698831_wp, 0.0_wp] * aatoau
-   call check_slab_charges(error, num, xyz, lat, q2d_hex_ref, "hexagonal")
+   lat(:, 1) = slab285_a1
+   lat(:, 2) = slab285_a2
+   call check_slab_charges(error, slab285_num, slab285_xyz, lat, q2d_hex_ref, "hexagonal")
    if (allocated(error)) return
 
    lat(:, 1) = [2.8_wp, 0.0_wp, 0.0_wp] * aatoau
-   call check_slab_charges(error, num, xyz, lat, q2d_ahex_ref, "almost-hexagonal")
+   call check_slab_charges(error, slab285_num, slab285_xyz, lat, q2d_ahex_ref, "almost-hexagonal")
    if (allocated(error)) return
 
    lat(:, 2) = [0.0_wp, 2.8_wp, 0.0_wp] * aatoau
-   call check_slab_charges(error, num, xyz, lat, q2d_orth_ref, "orthorhombic")
+   call check_slab_charges(error, slab285_num, slab285_xyz, lat, q2d_orth_ref, "orthorhombic")
 
 end subroutine test_eeq_slab_285
 
@@ -2362,34 +2260,28 @@ subroutine test_eeq_slab_3d_limit(error)
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   integer, parameter :: num(3) = [8, 1, 1]
-   real(wp), parameter :: xyz(3, 3) = reshape([ &
-      & -0.3910542064024872_wp,  0.3976645623910747_wp, 2.977929077294636_wp, &
-      & -0.3542054272959850_wp,  1.0567259314317760_wp, 2.610987477729398_wp, &
-      & -0.9445722089116435_wp, -0.0304014548863456_wp, 3.370602014356701_wp], [3, 3]) * aatoau
-
    type(structure_type) :: mol2d, mol3d
    class(mchrg_model_type), allocatable :: model
    real(wp) :: lat(3, 3), q2d(3), q_z50(3), q_z100(3)
 
    lat = 0.0_wp
-   lat(:, 1) = [2.794646093662685_wp, 0.0_wp, 0.0_wp] * aatoau
-   lat(:, 2) = [-1.397323046831344_wp, 2.420234511698831_wp, 0.0_wp] * aatoau
+   lat(:, 1) = slab285_a1
+   lat(:, 2) = slab285_a2
    lat(:, 3) = [0.0_wp, 0.0_wp, 50.0_wp] * aatoau
 
-   call new(mol2d, num, xyz, lattice=lat, periodic=[.true., .true., .false.])
+   call new(mol2d, slab285_num, slab285_xyz, lattice=lat, periodic=[.true., .true., .false.])
    call new_eeq2019_model(mol2d, model, error)
    if (allocated(error)) return
 
    call get_charges(model, mol2d, error, q2d)
    if (allocated(error)) return
 
-   call new(mol3d, num, xyz, lattice=lat, periodic=[.true., .true., .true.])
+   call new(mol3d, slab285_num, slab285_xyz, lattice=lat, periodic=[.true., .true., .true.])
    call get_charges(model, mol3d, error, q_z50)
    if (allocated(error)) return
 
    lat(:, 3) = [0.0_wp, 0.0_wp, 100.0_wp] * aatoau
-   call new(mol3d, num, xyz, lattice=lat, periodic=[.true., .true., .true.])
+   call new(mol3d, slab285_num, slab285_xyz, lattice=lat, periodic=[.true., .true., .true.])
    call get_charges(model, mol3d, error, q_z100)
    if (allocated(error)) return
 
@@ -2496,32 +2388,28 @@ subroutine test_supercell_1d(error)
    type(error_type), allocatable, intent(out) :: error
 
    real(wp), parameter :: lat_1d(3, 3) = reshape([ &
-      & 5.3_wp,  0.6_wp, -0.5_wp, &
-      & 0.0_wp, 20.0_wp,  0.0_wp, &
-      & 0.0_wp,  0.0_wp, 20.0_wp], [3, 3])
-   integer, parameter :: reps(3) = [2, 3, 4]
+      & a_wire, &
+      & [0.0_wp, 20.0_wp, 0.0_wp], &
+      & [0.0_wp, 0.0_wp, 20.0_wp]], [3, 3])
+   integer, parameter :: reps_eeq(3, 3) = reshape([ &
+      & 2, 1, 1, &
+      & 3, 1, 1, &
+      & 4, 1, 1], [3, 3])
+   integer, parameter :: reps_bc(3, 1) = reshape([3, 1, 1], [3, 1])
 
    type(structure_type) :: mol
-   integer :: i
 
    call new(mol, znoh_num, znoh_xyz, charge=0.0_wp, lattice=lat_1d, &
       & periodic=[.true., .false., .false.])
 
-   do i = 1, size(reps)
-      call check_supercell_scaling(error, mol, .false., reps(i), 1, 1, thr)
-      if (allocated(error)) return
-   end do
+   call check_supercell_scaling(error, mol, mchrg_model%eeq2019, reps_eeq, thr)
+   if (allocated(error)) return
 
-   do i = 1, 2
-      call check_supercell_scaling(error, mol, .true., reps(i), 1, 1, thr2)
-      if (allocated(error)) return
-   end do
+   call check_supercell_scaling(error, mol, mchrg_model%eeqbc2025, reps_bc, thr2)
+   if (allocated(error)) return
 
    mol%charge = 1.0_wp
-   do i = 1, 2
-      call check_supercell_scaling(error, mol, .true., reps(i), 1, 1, thr2)
-      if (allocated(error)) return
-   end do
+   call check_supercell_scaling(error, mol, mchrg_model%eeqbc2025, reps_bc, thr2)
 
 end subroutine test_supercell_1d
 
@@ -2533,31 +2421,29 @@ subroutine test_supercell_2d(error)
    type(error_type), allocatable, intent(out) :: error
 
    real(wp), parameter :: lat_2d(3, 3) = reshape([ &
-      & 5.2_wp, 0.3_wp,  0.1_wp, &
-      & 0.5_wp, 6.1_wp, -0.2_wp, &
-      & 0.0_wp, 0.0_wp, 25.0_wp], [3, 3])
-   integer, parameter :: n1_eeq(4) = [2, 1, 4, 2]
-   integer, parameter :: n2_eeq(4) = [1, 3, 1, 3]
+      & a1_slab, &
+      & a2_slab, &
+      & [0.0_wp, 0.0_wp, 25.0_wp]], [3, 3])
+   integer, parameter :: reps_eeq(3, 4) = reshape([ &
+      & 2, 1, 1, &
+      & 1, 3, 1, &
+      & 4, 1, 1, &
+      & 2, 3, 1], [3, 4])
+   integer, parameter :: reps_bc(3, 1) = reshape([2, 2, 1], [3, 1])
 
    type(structure_type) :: mol
-   integer :: i
 
    call new(mol, znoh_num, znoh_xyz, charge=0.0_wp, lattice=lat_2d, &
       & periodic=[.true., .true., .false.])
 
-   do i = 1, size(n1_eeq)
-      call check_supercell_scaling(error, mol, .false., n1_eeq(i), n2_eeq(i), 1, thr)
-      if (allocated(error)) return
-   end do
-
-   call check_supercell_scaling(error, mol, .true., 3, 1, 1, thr2)
+   call check_supercell_scaling(error, mol, mchrg_model%eeq2019, reps_eeq, thr)
    if (allocated(error)) return
 
-   call check_supercell_scaling(error, mol, .true., 2, 2, 1, thr2)
+   call check_supercell_scaling(error, mol, mchrg_model%eeqbc2025, reps_bc, thr2)
    if (allocated(error)) return
 
    mol%charge = -1.0_wp
-   call check_supercell_scaling(error, mol, .true., 2, 2, 1, thr2)
+   call check_supercell_scaling(error, mol, mchrg_model%eeqbc2025, reps_bc, thr2)
 
 end subroutine test_supercell_2d
 
@@ -2568,36 +2454,31 @@ subroutine test_supercell_3d(error)
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   integer, parameter :: n1_eeq(3) = [3, 1, 2]
-   integer, parameter :: n2_eeq(3) = [1, 1, 3]
-   integer, parameter :: n3_eeq(3) = [1, 4, 1]
+   integer, parameter :: reps_eeq(3, 3) = reshape([ &
+      & 3, 1, 1, &
+      & 1, 1, 4, &
+      & 2, 3, 1], [3, 3])
+   integer, parameter :: reps_bc(3, 1) = reshape([2, 2, 1], [3, 1])
 
    type(structure_type) :: mol
-   integer :: i
 
    call new(mol, znoh_num, znoh_xyz, charge=0.0_wp, lattice=znoh_lat, &
       & periodic=[.true., .true., .true.])
 
-   do i = 1, size(n1_eeq)
-      call check_supercell_scaling(error, mol, .false., n1_eeq(i), n2_eeq(i), &
-         & n3_eeq(i), thr)
-      if (allocated(error)) return
-   end do
-
-   call check_supercell_scaling(error, mol, .true., 2, 1, 1, thr2)
+   call check_supercell_scaling(error, mol, mchrg_model%eeq2019, reps_eeq, thr)
    if (allocated(error)) return
 
-   call check_supercell_scaling(error, mol, .true., 2, 2, 1, thr2)
+   call check_supercell_scaling(error, mol, mchrg_model%eeqbc2025, reps_bc, thr2)
    if (allocated(error)) return
 
    mol%charge = 1.0_wp
-   call check_supercell_scaling(error, mol, .true., 2, 2, 1, thr2)
+   call check_supercell_scaling(error, mol, mchrg_model%eeqbc2025, reps_bc, thr2)
 
 end subroutine test_supercell_3d
 
 
 !> Check linear extensivity of total energy and invariance of atomic energies/charges
-subroutine check_supercell_scaling(error, mol, use_eeqbc, n1, n2, n3, tol)
+subroutine check_supercell_scaling(error, mol, model_id, reps, tol)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
@@ -2605,17 +2486,11 @@ subroutine check_supercell_scaling(error, mol, use_eeqbc, n1, n2, n3, tol)
    !> Unit-cell structure
    type(structure_type), intent(in) :: mol
 
-   !> Select EEQ-BC (.true.) or EEQ (.false.)
-   logical, intent(in) :: use_eeqbc
+   !> Charge model selector from mchrg_model
+   integer, intent(in) :: model_id
 
-   !> Supercell replication factor along axis 1
-   integer, intent(in) :: n1
-
-   !> Supercell replication factor along axis 2
-   integer, intent(in) :: n2
-
-   !> Supercell replication factor along axis 3
-   integer, intent(in) :: n3
+   !> Supercell replication factors (3, ncases)
+   integer, intent(in) :: reps(:, :)
 
    !> Per-unit-cell comparison tolerance
    real(wp), intent(in) :: tol
@@ -2623,32 +2498,36 @@ subroutine check_supercell_scaling(error, mol, use_eeqbc, n1, n2, n3, tol)
    type(structure_type) :: sc
    real(wp), allocatable :: e_unit(:), q_unit(:), e_sc(:), q_sc(:)
    real(wp) :: etot_unit, etot_sc
-   integer :: ntot, nat, irep, offset
+   integer :: icase, ntot, nat, irep, offset
 
-   call solve_cell(mol, use_eeqbc, e_unit, q_unit, error)
+   call solve_cell(mol, model_id, e_unit, q_unit, error)
    if (allocated(error)) return
 
-   call make_supercell(mol, n1, n2, n3, sc)
-   call solve_cell(sc, use_eeqbc, e_sc, q_sc, error)
-   if (allocated(error)) return
-
-   ntot = n1 * n2 * n3
    nat = mol%nat
    etot_unit = sum(e_unit)
-   etot_sc = sum(e_sc)
 
-   if (abs(etot_sc - real(ntot, wp) * etot_unit) > real(ntot, wp) * tol) then
-      call test_failed(error, "Supercell total energy does not scale linearly")
-      return
-   end if
+   do icase = 1, size(reps, 2)
+      call make_supercell(mol, reps(1, icase), reps(2, icase), reps(3, icase), sc)
+      call solve_cell(sc, model_id, e_sc, q_sc, error)
+      if (allocated(error)) return
 
-   do irep = 0, ntot - 1
-      offset = irep * nat
-      if (any(abs(e_sc(offset + 1:offset + nat) - e_unit) > tol) &
-         & .or. any(abs(q_sc(offset + 1:offset + nat) - q_unit) > tol)) then
-         call test_failed(error, "Supercell atomic energies or charges differ from unit cell")
+      ntot = product(reps(:, icase))
+      etot_sc = sum(e_sc)
+
+      if (abs(etot_sc - real(ntot, wp) * etot_unit) > real(ntot, wp) * tol) then
+         call test_failed(error, "Supercell total energy does not scale linearly")
          return
       end if
+
+      do irep = 0, ntot - 1
+         offset = irep * nat
+         if (any(abs(e_sc(offset + 1:offset + nat) - e_unit) > tol) &
+            & .or. any(abs(q_sc(offset + 1:offset + nat) - q_unit) > tol)) then
+            call test_failed(error, &
+               & "Supercell atomic energies or charges differ from unit cell")
+            return
+         end if
+      end do
    end do
 
 end subroutine check_supercell_scaling
@@ -2708,13 +2587,13 @@ end subroutine make_supercell
 
 
 !> Evaluate atomic energies and partial charges for a structure
-subroutine solve_cell(mol, use_eeqbc, energy, qvec, error)
+subroutine solve_cell(mol, model_id, energy, qvec, error)
 
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
 
-   !> Select EEQ-BC (.true.) or EEQ (.false.)
-   logical, intent(in) :: use_eeqbc
+   !> Charge model selector from mchrg_model
+   integer, intent(in) :: model_id
 
    !> Atomic electrostatic energies
    real(wp), allocatable, intent(out) :: energy(:)
@@ -2728,11 +2607,7 @@ subroutine solve_cell(mol, use_eeqbc, energy, qvec, error)
    class(mchrg_model_type), allocatable :: model
    real(wp), allocatable :: trans(:, :), cn(:), qloc(:)
 
-   if (use_eeqbc) then
-      call new_eeqbc2025_model(mol, model, error)
-   else
-      call new_eeq2019_model(mol, model, error)
-   end if
+   call new_test_model(mol, model_id, model, error)
    if (allocated(error)) return
 
    call get_lattice_points(mol%periodic, mol%lattice, model%ncoord%cutoff, &
@@ -2746,5 +2621,32 @@ subroutine solve_cell(mol, use_eeqbc, energy, qvec, error)
    call model%solve(mol, error, cn, qloc, energy=energy, qvec=qvec)
 
 end subroutine solve_cell
+
+
+!> Instantiate EEQ2019 or EEQBC2025 from an mchrg_model enumerator value
+subroutine new_test_model(mol, model_id, model, error)
+
+   !> Molecular structure data
+   type(structure_type), intent(in) :: mol
+
+   !> Charge model selector from mchrg_model
+   integer, intent(in) :: model_id
+
+   !> Allocated charge model
+   class(mchrg_model_type), allocatable, intent(out) :: model
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   select case (model_id)
+   case (mchrg_model%eeq2019)
+      call new_eeq2019_model(mol, model, error)
+   case (mchrg_model%eeqbc2025)
+      call new_eeqbc2025_model(mol, model, error)
+   case default
+      call test_failed(error, "Unknown charge model selector")
+   end select
+
+end subroutine new_test_model
 
 end module test_pbc

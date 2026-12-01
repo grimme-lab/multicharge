@@ -1,142 +1,49 @@
 ! This file is part of multicharge.
 ! SPDX-Identifier: Apache-2.0
+!
+! Licensed under the Apache License, Version 2.0 (the "License");
+! you may not use this file except in compliance with the License.
+! You may obtain a copy of the License at
+!
+!     http://www.apache.org/licenses/LICENSE-2.0
+!
+! Unless required by applicable law or agreed to in writing, software
+! distributed under the License is distributed on an "AS IS" BASIS,
+! WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+! See the License for the specific language governing permissions and
+! limitations under the License.
 
 module test_hessian
-   use mctc_env, only: wp
-   use mctc_env_testing, only: new_unittest, unittest_type, error_type, test_failed
-   use mctc_io, only: structure_type, new
-   use mstore, only: get_structure
-   use multicharge, only: get_charges, add_charge_hessian, cache_container
-   use multicharge_model, only: mchrg_model_type
-   use multicharge_param, only: new_eeq2019_model, new_eeqbc2025_model
+   use, intrinsic :: ieee_arithmetic, only : ieee_is_nan
+   use mctc_env, only : wp
+   use mctc_env_testing, only : new_unittest, unittest_type, error_type, &
+      & test_failed
+   use mctc_io, only : structure_type, new
+   use mstore, only : get_structure
+   use multicharge, only : get_charges, add_charge_hessian, cache_container
+   use multicharge_model, only : mchrg_model_type
+   use multicharge_param, only : mchrg_model, new_eeq2019_model, &
+      & new_eeqbc2025_model
    implicit none
    private
+
    public :: collect_hessian
-contains
 
-subroutine collect_hessian(testsuite)
-   type(unittest_type), allocatable, intent(out) :: testsuite(:)
-   testsuite = [ &
-      & new_unittest("eeq-molecule", test_eeq), &
-      & new_unittest("eeqbc-molecule", test_eeqbc), &
-      & new_unittest("eeq-cn-cap", test_eeq_cap), &
-      & new_unittest("eeqbc-cn-cap", test_eeqbc_cap), &
-      & new_unittest("eeq-charged", test_eeq_charged), &
-      & new_unittest("eeqbc-charged", test_eeqbc_charged), &
-      & new_unittest("eeq-1d", test_eeq_1d), &
-      & new_unittest("eeqbc-1d", test_eeqbc_1d), &
-      & new_unittest("eeq-2d", test_eeq_2d), &
-      & new_unittest("eeqbc-2d", test_eeqbc_2d), &
-      & new_unittest("eeq-periodic", test_eeq_periodic), &
-      & new_unittest("eeqbc-periodic", test_eeqbc_periodic), &
-      & new_unittest("isolated-atom", test_atom), &
-      & new_unittest("response-cache", test_cache), &
-      & new_unittest("periodic-lattice-coincident", test_periodic_coincident), &
-      & new_unittest("invalid-response", test_invalid) &
-      & ]
-end subroutine collect_hessian
+   integer, parameter :: num_atom(1) = [8]
+   real(wp), parameter :: xyz_atom(3, 1) = reshape([0.0_wp, 0.0_wp, 0.0_wp], [3, 1])
 
-subroutine test_eeq(error)
-   type(error_type), allocatable, intent(out) :: error
-   call run_case(error, .false., 1)
-end subroutine test_eeq
-
-subroutine test_eeqbc(error)
-   type(error_type), allocatable, intent(out) :: error
-   call run_case(error, .true., 1)
-end subroutine test_eeqbc
-
-subroutine test_eeq_cap(error)
-   type(error_type), allocatable, intent(out) :: error
-   call run_case(error, .false., 2)
-end subroutine test_eeq_cap
-
-subroutine test_eeqbc_cap(error)
-   type(error_type), allocatable, intent(out) :: error
-   call run_case(error, .true., 2)
-end subroutine test_eeqbc_cap
-
-subroutine test_eeq_charged(error)
-   type(error_type), allocatable, intent(out) :: error
-   call run_case(error, .false., 3)
-end subroutine test_eeq_charged
-
-subroutine test_eeqbc_charged(error)
-   type(error_type), allocatable, intent(out) :: error
-   call run_case(error, .true., 3)
-end subroutine test_eeqbc_charged
-
-subroutine test_eeq_1d(error)
-   type(error_type), allocatable, intent(out) :: error
-   integer :: icase
-   do icase = 10, 11
-      call run_case(error, .false., icase)
-      if (allocated(error)) return
-   end do
-end subroutine test_eeq_1d
-
-subroutine test_eeqbc_1d(error)
-   type(error_type), allocatable, intent(out) :: error
-   integer :: icase
-   do icase = 10, 12
-      call run_case(error, .true., icase)
-      if (allocated(error)) return
-   end do
-end subroutine test_eeqbc_1d
-
-subroutine test_eeq_2d(error)
-   type(error_type), allocatable, intent(out) :: error
-   integer :: icase
-   do icase = 13, 14
-      call run_case(error, .false., icase)
-      if (allocated(error)) return
-   end do
-end subroutine test_eeq_2d
-
-subroutine test_eeqbc_2d(error)
-   type(error_type), allocatable, intent(out) :: error
-   integer :: icase
-   do icase = 13, 15
-      call run_case(error, .true., icase)
-      if (allocated(error)) return
-   end do
-end subroutine test_eeqbc_2d
-
-subroutine test_eeq_periodic(error)
-   type(error_type), allocatable, intent(out) :: error
-   integer :: icase
-   do icase = 5, 9
-      call run_case(error, .false., icase)
-      if (allocated(error)) return
-   end do
-end subroutine test_eeq_periodic
-
-subroutine test_eeqbc_periodic(error)
-   type(error_type), allocatable, intent(out) :: error
-   integer :: icase
-   do icase = 5, 9
-      call run_case(error, .true., icase)
-      if (allocated(error)) return
-   end do
-end subroutine test_eeqbc_periodic
-
-subroutine test_atom(error)
-   type(error_type), allocatable, intent(out) :: error
-   call run_case(error, .false., 4)
-   if (allocated(error)) return
-   call run_case(error, .true., 4)
-end subroutine test_atom
-
-subroutine run_case(error, bond_capacity, icase)
-   type(error_type), allocatable, intent(out) :: error
-   logical, intent(in) :: bond_capacity
-   integer, intent(in) :: icase
-   type(structure_type) :: mol
-   class(mchrg_model_type), allocatable :: model
-   integer, parameter :: num_tri(3) = [30, 8, 1]
    integer, parameter :: num_di(2) = [8, 1]
+   real(wp), parameter :: xyz_half(3, 2) = reshape([ &
+      & 0.0_wp, 0.0_wp, -0.2_wp, &
+      & 3.0_wp, 0.2_wp,  0.3_wp], [3, 2])
+   real(wp), parameter :: xyz_coinc(3, 2) = reshape([ &
+      & 0.0_wp, 0.0_wp, 0.0_wp, &
+      & 6.0_wp, 0.0_wp, 0.0_wp], [3, 2])
+
+   integer, parameter :: num_tri(3) = [30, 8, 1]
    real(wp), parameter :: xyz_tri(3, 3) = reshape([ &
-      & 0.0_wp, 0.0_wp, 0.0_wp, 3.0_wp, 0.1_wp, 0.2_wp, &
+      & 0.0_wp, 0.0_wp, 0.0_wp, &
+      & 3.0_wp, 0.1_wp, 0.2_wp, &
       & 0.5_wp, 2.0_wp, 0.3_wp], [3, 3])
    real(wp), parameter :: xyz_wire(3, 3) = reshape([ &
       &  0.00_wp, 0.00_wp,  0.00_wp, &
@@ -146,13 +53,14 @@ subroutine run_case(error, bond_capacity, icase)
       & 0.0_wp, -0.3_wp, 0.0_wp, &
       & 2.5_wp,  0.4_wp, 0.2_wp, &
       & 0.6_wp,  0.5_wp, 2.1_wp], [3, 3])
-   real(wp), parameter :: xyz_half(3, 2) = reshape([ &
-      & 0.0_wp, 0.0_wp, -0.2_wp, 3.0_wp, 0.2_wp, 0.3_wp], [3, 2])
-   real(wp), parameter :: lattice(3, 3) = reshape([ &
-      & 5.1_wp, 0.0_wp, 0.0_wp, 0.4_wp, 6.2_wp, 0.0_wp, &
+
+   real(wp), parameter :: lat_3d(3, 3) = reshape([ &
+      & 5.1_wp, 0.0_wp, 0.0_wp, &
+      & 0.4_wp, 6.2_wp, 0.0_wp, &
       & 0.2_wp, 0.7_wp, 7.1_wp], [3, 3])
    real(wp), parameter :: lat_orth(3, 3) = reshape([ &
-      & 6.0_wp, 0.0_wp, 0.0_wp, 0.0_wp, 7.0_wp, 0.0_wp, &
+      & 6.0_wp, 0.0_wp, 0.0_wp, &
+      & 0.0_wp, 7.0_wp, 0.0_wp, &
       & 0.0_wp, 0.0_wp, 8.0_wp], [3, 3])
    real(wp), parameter :: lat_wire(3, 3) = reshape([ &
       & 0.0_wp, 0.0_wp,  0.0_wp, &
@@ -162,185 +70,493 @@ subroutine run_case(error, bond_capacity, icase)
       & 5.2_wp,  0.1_wp, 0.3_wp, &
       & 0.0_wp,  0.0_wp, 0.0_wp, &
       & 0.5_wp, -0.2_wp, 6.1_wp], [3, 3])
-   character(len=30) :: label
 
-   select case(icase)
-   case(1, 2)
-      call get_structure(mol, "MB16-43", "01")
-   case(3)
-      call new(mol, num_tri, xyz_tri, charge=1.0_wp)
-   case(4)
-      call new(mol, [8], reshape([0.0_wp, 0.0_wp, 0.0_wp], [3, 1]), charge=-1.0_wp)
-   case(5, 6)
-      call new(mol, num_tri, xyz_tri, charge=1.0_wp, &
-         & lattice=lattice, periodic=[.true., .true., .true.])
-   case(7)
-      call get_structure(mol, "X23", "urea")
-   case(8)
-      call new(mol, [8], reshape([0.0_wp, 0.0_wp, 0.0_wp], [3, 1]), charge=-1.0_wp, &
-         & lattice=lattice, periodic=[.true., .true., .true.])
-   case(9)
-      ! The half-cell displacement has two equivalent WS images.
-      call new(mol, num_di, xyz_half, lattice=lat_orth, periodic=[.true., .true., .true.])
-   case(10)
-      call new(mol, num_tri, xyz_wire, lattice=lat_wire, periodic=[.false., .true., .false.])
-   case(11)
-      call new(mol, num_di, xyz_half, lattice=lat_orth, periodic=[.true., .false., .false.])
-   case(12)
-      call new(mol, num_tri, xyz_wire, charge=1.0_wp, &
-         & lattice=lat_wire, periodic=[.false., .true., .false.])
-   case(13)
-      call new(mol, num_tri, xyz_slab, lattice=lat_slab, periodic=[.true., .false., .true.])
-   case(14)
-      call new(mol, num_di, xyz_half, lattice=lat_orth, periodic=[.true., .true., .false.])
-   case(15)
-      call new(mol, num_tri, xyz_slab, charge=-1.0_wp, &
-         & lattice=lat_slab, periodic=[.true., .false., .true.])
+
+contains
+
+
+!> Collect all exported unit tests
+subroutine collect_hessian(testsuite)
+
+   !> Collection of tests
+   type(unittest_type), allocatable, intent(out) :: testsuite(:)
+
+   testsuite = [ &
+      & new_unittest("eeq-molecule", test_eeq_molecule), &
+      & new_unittest("eeqbc-molecule", test_eeqbc_molecule), &
+      & new_unittest("eeq-cn-cap", test_eeq_cn_cap), &
+      & new_unittest("eeqbc-cn-cap", test_eeqbc_cn_cap), &
+      & new_unittest("eeq-charged", test_eeq_charged), &
+      & new_unittest("eeqbc-charged", test_eeqbc_charged), &
+      & new_unittest("eeq-atom", test_eeq_atom), &
+      & new_unittest("eeqbc-atom", test_eeqbc_atom), &
+      & new_unittest("eeq-1d", test_eeq_1d), &
+      & new_unittest("eeq-1d-wsc", test_eeq_1d_wsc), &
+      & new_unittest("eeqbc-1d", test_eeqbc_1d), &
+      & new_unittest("eeq-2d", test_eeq_2d), &
+      & new_unittest("eeq-2d-wsc", test_eeq_2d_wsc), &
+      & new_unittest("eeqbc-2d", test_eeqbc_2d), &
+      & new_unittest("eeq-3d", test_eeq_3d), &
+      & new_unittest("eeqbc-3d", test_eeqbc_3d), &
+      & new_unittest("eeq-3d-cn-cap", test_eeq_3d_cn_cap), &
+      & new_unittest("eeqbc-3d-cn-cap", test_eeqbc_3d_cn_cap), &
+      & new_unittest("eeq-3d-urea", test_eeq_3d_urea), &
+      & new_unittest("eeqbc-3d-urea", test_eeqbc_3d_urea), &
+      & new_unittest("eeq-3d-atom", test_eeq_3d_atom), &
+      & new_unittest("eeqbc-3d-atom", test_eeqbc_3d_atom), &
+      & new_unittest("eeq-3d-wsc", test_eeq_3d_wsc), &
+      & new_unittest("eeqbc-3d-wsc", test_eeqbc_3d_wsc), &
+      & new_unittest("eeq-3d-coincident", test_eeq_3d_coincident), &
+      & new_unittest("response-cache", test_response_cache), &
+      & new_unittest("invalid-response", test_invalid_response) &
+      & ]
+
+end subroutine collect_hessian
+
+
+subroutine test_eeq_molecule(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call get_structure(mol, "MB16-43", "01")
+   call check_hessian(error, mol, mchrg_model%eeq2019)
+end subroutine test_eeq_molecule
+
+
+subroutine test_eeqbc_molecule(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call get_structure(mol, "MB16-43", "01")
+   call check_hessian(error, mol, mchrg_model%eeqbc2025)
+end subroutine test_eeqbc_molecule
+
+
+subroutine test_eeq_cn_cap(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call get_structure(mol, "MB16-43", "01")
+   call check_hessian(error, mol, mchrg_model%eeq2019, cn_cut=2.5_wp)
+end subroutine test_eeq_cn_cap
+
+
+subroutine test_eeqbc_cn_cap(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call get_structure(mol, "MB16-43", "01")
+   call check_hessian(error, mol, mchrg_model%eeqbc2025, cn_cut=2.5_wp)
+end subroutine test_eeqbc_cn_cap
+
+
+subroutine test_eeq_charged(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_tri, xyz_tri, charge=1.0_wp)
+   call check_hessian(error, mol, mchrg_model%eeq2019)
+end subroutine test_eeq_charged
+
+
+subroutine test_eeqbc_charged(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_tri, xyz_tri, charge=1.0_wp)
+   call check_hessian(error, mol, mchrg_model%eeqbc2025)
+end subroutine test_eeqbc_charged
+
+
+subroutine test_eeq_atom(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_atom, xyz_atom, charge=-1.0_wp)
+   call check_hessian(error, mol, mchrg_model%eeq2019)
+end subroutine test_eeq_atom
+
+
+subroutine test_eeqbc_atom(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_atom, xyz_atom, charge=-1.0_wp)
+   call check_hessian(error, mol, mchrg_model%eeqbc2025)
+end subroutine test_eeqbc_atom
+
+
+subroutine test_eeq_1d(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_tri, xyz_wire, lattice=lat_wire, &
+      & periodic=[.false., .true., .false.])
+   call check_hessian(error, mol, mchrg_model%eeq2019)
+end subroutine test_eeq_1d
+
+
+!> Half-cell displacement along the 1D wire has two equivalent WS images.
+subroutine test_eeq_1d_wsc(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_di, xyz_half, lattice=lat_orth, &
+      & periodic=[.true., .false., .false.])
+   call check_hessian(error, mol, mchrg_model%eeq2019)
+end subroutine test_eeq_1d_wsc
+
+
+subroutine test_eeqbc_1d(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_tri, xyz_wire, charge=1.0_wp, lattice=lat_wire, &
+      & periodic=[.false., .true., .false.])
+   call check_hessian(error, mol, mchrg_model%eeqbc2025)
+end subroutine test_eeqbc_1d
+
+
+subroutine test_eeq_2d(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_tri, xyz_slab, lattice=lat_slab, &
+      & periodic=[.true., .false., .true.])
+   call check_hessian(error, mol, mchrg_model%eeq2019)
+end subroutine test_eeq_2d
+
+
+!> Half-cell displacement in the 2D slab has two equivalent WS images.
+subroutine test_eeq_2d_wsc(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_di, xyz_half, lattice=lat_orth, &
+      & periodic=[.true., .true., .false.])
+   call check_hessian(error, mol, mchrg_model%eeq2019)
+end subroutine test_eeq_2d_wsc
+
+
+subroutine test_eeqbc_2d(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_tri, xyz_slab, charge=-1.0_wp, lattice=lat_slab, &
+      & periodic=[.true., .false., .true.])
+   call check_hessian(error, mol, mchrg_model%eeqbc2025)
+end subroutine test_eeqbc_2d
+
+
+subroutine test_eeq_3d(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_tri, xyz_tri, charge=1.0_wp, lattice=lat_3d, &
+      & periodic=[.true., .true., .true.])
+   call check_hessian(error, mol, mchrg_model%eeq2019)
+end subroutine test_eeq_3d
+
+
+subroutine test_eeqbc_3d(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_tri, xyz_tri, charge=1.0_wp, lattice=lat_3d, &
+      & periodic=[.true., .true., .true.])
+   call check_hessian(error, mol, mchrg_model%eeqbc2025)
+end subroutine test_eeqbc_3d
+
+
+subroutine test_eeq_3d_cn_cap(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_tri, xyz_tri, charge=1.0_wp, lattice=lat_3d, &
+      & periodic=[.true., .true., .true.])
+   call check_hessian(error, mol, mchrg_model%eeq2019, cn_cut=2.5_wp)
+end subroutine test_eeq_3d_cn_cap
+
+
+subroutine test_eeqbc_3d_cn_cap(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_tri, xyz_tri, charge=1.0_wp, lattice=lat_3d, &
+      & periodic=[.true., .true., .true.])
+   call check_hessian(error, mol, mchrg_model%eeqbc2025, cn_cut=2.5_wp)
+end subroutine test_eeqbc_3d_cn_cap
+
+
+subroutine test_eeq_3d_urea(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call get_structure(mol, "X23", "urea")
+   call check_hessian(error, mol, mchrg_model%eeq2019)
+end subroutine test_eeq_3d_urea
+
+
+subroutine test_eeqbc_3d_urea(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call get_structure(mol, "X23", "urea")
+   call check_hessian(error, mol, mchrg_model%eeqbc2025)
+end subroutine test_eeqbc_3d_urea
+
+
+subroutine test_eeq_3d_atom(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_atom, xyz_atom, charge=-1.0_wp, lattice=lat_3d, &
+      & periodic=[.true., .true., .true.])
+   call check_hessian(error, mol, mchrg_model%eeq2019)
+end subroutine test_eeq_3d_atom
+
+
+subroutine test_eeqbc_3d_atom(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_atom, xyz_atom, charge=-1.0_wp, lattice=lat_3d, &
+      & periodic=[.true., .true., .true.])
+   call check_hessian(error, mol, mchrg_model%eeqbc2025)
+end subroutine test_eeqbc_3d_atom
+
+
+!> Half-cell displacement in 3D has two equivalent WS images.
+subroutine test_eeq_3d_wsc(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_di, xyz_half, lattice=lat_orth, &
+      & periodic=[.true., .true., .true.])
+   call check_hessian(error, mol, mchrg_model%eeq2019)
+end subroutine test_eeq_3d_wsc
+
+
+!> Half-cell displacement in 3D has two equivalent WS images.
+subroutine test_eeqbc_3d_wsc(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+
+   call new(mol, num_di, xyz_half, lattice=lat_orth, &
+      & periodic=[.true., .true., .true.])
+   call check_hessian(error, mol, mchrg_model%eeqbc2025)
+end subroutine test_eeqbc_3d_wsc
+
+
+!> Instantiate the requested charge model and verify its second response.
+subroutine check_hessian(error, mol, model_id, cn_cut)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   !> Molecular structure data
+   type(structure_type), intent(inout) :: mol
+
+   !> Charge model selector from mchrg_model
+   integer, intent(in) :: model_id
+
+   !> Optional coordination-number cutoff override to probe smooth-cap curvature
+   real(wp), intent(in), optional :: cn_cut
+
+   class(mchrg_model_type), allocatable :: model
+
+   select case (model_id)
+   case (mchrg_model%eeq2019)
+      call new_eeq2019_model(mol, model, error)
+   case (mchrg_model%eeqbc2025)
+      call new_eeqbc2025_model(mol, model, error)
    case default
-      call test_failed(error, "Unknown charge Hessian test case")
+      call test_failed(error, "Unknown charge model selector")
       return
    end select
-   if (bond_capacity) then
-      call new_eeqbc2025_model(mol, model, error)
-   else
-      call new_eeq2019_model(mol, model, error)
-   end if
    if (allocated(error)) return
-   ! Force an appreciable smooth-cap curvature in both models.
-   if (icase == 2 .or. icase == 6) model%ncoord%cut = 2.5_wp
+
+   if (present(cn_cut)) model%ncoord%cut = cn_cut
    call check_response(error, mol, model)
-   if (allocated(error)) then
-      write(label, "(a, i0, a)") "Case ", icase, ": "
-      error%message = trim(label)//" "//error%message
-   end if
-end subroutine run_case
+
+end subroutine check_hessian
+
 
 !> Independent reference: central differences of the weighted first response.
 subroutine check_response(error, mol, model)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
+   !> Molecular structure data
    type(structure_type), intent(inout) :: mol
+
+   !> Electronegativity equilibration model
    class(mchrg_model_type), intent(in) :: model
+
    type(cache_container) :: cache
    real(wp), parameter :: step = 1.0e-4_wp
    real(wp) :: xyz, delta, scale
    real(wp), allocatable :: q(:), weights(:), hess(:, :), numeric(:, :), again(:, :)
-   real(wp), allocatable :: dqdr(:, :, :), dqdL(:, :, :), grad(:, :), plus(:, :)
+   real(wp), allocatable :: dqdr(:, :, :), dqdL(:, :, :), plus(:)
    integer :: n, i, j, a, col
    character(len=100) :: message
 
    n = mol%nat
-   allocate(q(n), weights(n), hess(3*n, 3*n), numeric(3*n, 3*n), again(3*n, 3*n))
-   allocate(dqdr(3, n, n), dqdL(3, 3, n), grad(3, n), plus(3, n))
-   weights = [(sin(real(2*i, wp)), i=1, n)]
+   allocate(q(n), weights(n), hess(3 * n, 3 * n), numeric(3 * n, 3 * n), &
+      & again(3 * n, 3 * n), dqdr(3, n, n), dqdL(3, 3, n), plus(3 * n))
+   weights = [(sin(real(2 * i, wp)), i = 1, n)]
+
    call get_charges(model, mol, error, q, cache=cache)
    if (allocated(error)) return
+
    hess = 0.0_wp
    call add_charge_hessian(model, mol, error, weights, hess, cache)
    if (allocated(error)) return
+
    do j = 1, n
       do a = 1, 3
-         col = 3*(j-1)+a
+         col = 3 * (j - 1) + a
          xyz = mol%xyz(a, j)
-         mol%xyz(a, j) = xyz+step
+         mol%xyz(a, j) = xyz + step
          call get_charges(model, mol, error, q, dqdr, dqdL)
          if (allocated(error)) return
-         plus = 0.0_wp
-         do i = 1, n
-            plus = plus+weights(i)*dqdr(:, :, i)
-         end do
-         mol%xyz(a, j) = xyz-step
+
+         plus = matmul(reshape(dqdr, [3 * n, n]), weights)
+         mol%xyz(a, j) = xyz - step
          call get_charges(model, mol, error, q, dqdr, dqdL)
          if (allocated(error)) return
-         grad = 0.0_wp
-         do i = 1, n
-            grad = grad+weights(i)*dqdr(:, :, i)
-         end do
-         numeric(:, col) = reshape((plus-grad)/(2*step), [3*n])
+
+         numeric(:, col) = (plus - matmul(reshape(dqdr, [3 * n, n]), weights)) &
+            & / (2.0_wp * step)
          mol%xyz(a, j) = xyz
       end do
    end do
-   delta = maxval(abs(hess-numeric))
+
+   delta = maxval(abs(hess - numeric))
    if (delta > 1.0e-6_wp) then
-      write(message, "(a, es12.4)") "Weighted charge Hessian differs from finite differences: ", delta
+      write(message, "(a, es12.4)") &
+         & "Weighted charge Hessian differs from finite differences: ", delta
       call test_failed(error, trim(message))
       return
    end if
+
    scale = max(1.0_wp, maxval(abs(hess)))
-   if (maxval(abs(hess-transpose(hess))) > 1.0e-11_wp*scale) then
-      call test_failed(error, "Charge Hessian is not symmetric")
-      return
-   end if
-   do a = 1, 3
-      if (maxval(abs(sum(hess(:, a:3*n:3), dim=2))) > 1.0e-10_wp*scale) then
-         call test_failed(error, "Charge Hessian violates translation invariance")
-         return
-      end if
-   end do
+   call check_hessian_invariants(error, hess, scale)
+   if (allocated(error)) return
+
    ! The same response cache may serve several weight vectors and accumulations.
-   do j = 1, 3*n
-      do i = 1, 3*n
-         numeric(i, j) = 0.125_wp + real(i+2*j, wp)*1.0e-6_wp
+   do j = 1, 3 * n
+      do i = 1, 3 * n
+         numeric(i, j) = 0.125_wp + real(i + 2 * j, wp) * 1.0e-6_wp
       end do
    end do
    again = numeric
    call add_charge_hessian(model, mol, error, weights, again, cache)
    if (allocated(error)) return
-   if (maxval(abs(again-hess-numeric)) > 1.0e-11_wp*scale) then
+
+   if (maxval(abs(again - hess - numeric)) > 1.0e-11_wp * scale) then
       call test_failed(error, "Charge Hessian does not accumulate")
       return
    end if
+
    again = 0.0_wp
    weights = 1.0_wp
    call add_charge_hessian(model, mol, error, weights, again, cache)
    if (allocated(error)) return
-   if (maxval(abs(again)) > 1.0e-10_wp*scale) then
+
+   if (maxval(abs(again)) > 1.0e-10_wp * scale) then
       call test_failed(error, "Second response violates total charge conservation")
    end if
+
 end subroutine check_response
+
+
+!> Verify symmetry and translational invariance of a Cartesian charge Hessian.
+subroutine check_hessian_invariants(error, hess, scale)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   !> Cartesian charge Hessian (3N, 3N)
+   real(wp), intent(in) :: hess(:, :)
+
+   !> Characteristic magnitude for relative tolerances
+   real(wp), intent(in) :: scale
+
+   integer :: a, dim
+
+   dim = size(hess, 1)
+   if (maxval(abs(hess - transpose(hess))) > 1.0e-11_wp * scale) then
+      call test_failed(error, "Charge Hessian is not symmetric")
+      return
+   end if
+
+   do a = 1, 3
+      if (maxval(abs(sum(hess(:, a:dim:3), dim=2))) > 1.0e-10_wp * scale) then
+         call test_failed(error, "Charge Hessian violates translation invariance")
+         return
+      end if
+   end do
+
+end subroutine check_hessian_invariants
+
 
 !> Refresh an existing cache for a different model and atom count, and exercise
 !> the cache + Cartesian-response interface without a strain output.
-subroutine test_cache(error)
+subroutine test_response_cache(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
    type(cache_container) :: cache, fresh
    class(mchrg_model_type), allocatable :: model
    real(wp) :: q1(1), q(3), refq(3), dqdr(3, 3, 3), refdr(3, 3, 3), dqdL(3, 3, 3)
    real(wp) :: hess(9, 9), refhess(9, 9), weights(3)
 
-   call new(mol, [8], reshape([0.0_wp, 0.0_wp, 0.0_wp], [3, 1]))
+   call new(mol, num_atom, xyz_atom)
    call new_eeq2019_model(mol, model, error)
    if (allocated(error)) return
+
    call get_charges(model, mol, error, q1, cache=cache)
    if (allocated(error)) return
-   call new(mol, [30, 8, 1], reshape([ &
-      & 0.0_wp, 0.0_wp, 0.0_wp, 3.0_wp, 0.1_wp, 0.2_wp, &
-      & 0.5_wp, 2.0_wp, 0.3_wp], [3, 3]), charge=1.0_wp)
+
+   call new(mol, num_tri, xyz_tri, charge=1.0_wp)
    call new_eeqbc2025_model(mol, model, error)
    if (allocated(error)) return
+
    call get_charges(model, mol, error, q, dqdr=dqdr, cache=cache)
    if (allocated(error)) return
+
    call get_charges(model, mol, error, refq, refdr, dqdL, fresh)
    if (allocated(error)) return
-   if (maxval(abs(q-refq)) > 1.0e-12_wp .or. maxval(abs(dqdr-refdr)) > 1.0e-12_wp) then
-      call test_failed(error, "Refreshing the response cache changed charges or first response")
+
+   if (maxval(abs(q - refq)) > 1.0e-12_wp .or. &
+      & maxval(abs(dqdr - refdr)) > 1.0e-12_wp) then
+      call test_failed(error, &
+         & "Refreshing the response cache changed charges or first response")
       return
    end if
+
    weights = [0.3_wp, -0.7_wp, 0.5_wp]
    hess = 0.0_wp
    refhess = 0.0_wp
    call add_charge_hessian(model, mol, error, weights, hess, cache)
    if (allocated(error)) return
+
    call add_charge_hessian(model, mol, error, weights, refhess, fresh)
    if (allocated(error)) return
-   if (maxval(abs(hess-refhess)) > 1.0e-12_wp) then
-     call test_failed(error, "Refreshing the response cache changed second response")
+
+   if (maxval(abs(hess - refhess)) > 1.0e-12_wp) then
+      call test_failed(error, "Refreshing the response cache changed second response")
    end if
-end subroutine test_cache
+
+end subroutine test_response_cache
 
 
-subroutine test_periodic_coincident(error)
-   use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
+!> Lattice-equivalent atoms (r = 0 under a lattice shift) must not produce NaN.
+subroutine test_eeq_3d_coincident(error)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
@@ -348,17 +564,10 @@ subroutine test_periodic_coincident(error)
    type(structure_type) :: mol
    type(cache_container) :: cache
    class(mchrg_model_type), allocatable :: model
-   real(wp), parameter :: lat(3, 3) = reshape([ &
-      & 6.0_wp, 0.0_wp, 0.0_wp, &
-      & 0.0_wp, 7.0_wp, 0.0_wp, &
-      & 0.0_wp, 0.0_wp, 8.0_wp], [3, 3])
-   real(wp), parameter :: xyz(3, 2) = reshape([ &
-      & 0.0_wp, 0.0_wp, 0.0_wp, &
-      & 6.0_wp, 0.0_wp, 0.0_wp], [3, 2])
    real(wp) :: q(2), weights(2), hess(6, 6), scale
-   integer :: a
 
-   call new(mol, [8, 1], xyz, lattice=lat, periodic=[.true., .true., .true.])
+   call new(mol, num_di, xyz_coinc, lattice=lat_orth, &
+      & periodic=[.true., .true., .true.])
    call new_eeq2019_model(mol, model, error)
    if (allocated(error)) return
 
@@ -371,50 +580,54 @@ subroutine test_periodic_coincident(error)
    if (allocated(error)) return
 
    if (any(ieee_is_nan(hess))) then
-      call test_failed(error, "Lattice-equivalent pair produced NaN in periodic Hessian")
+      call test_failed(error, &
+         & "Lattice-equivalent pair produced NaN in periodic Hessian")
       return
    end if
 
    scale = max(1.0_wp, maxval(abs(hess)))
-   if (maxval(abs(hess - transpose(hess))) > 1.0e-11_wp * scale) then
-      call test_failed(error, "Periodic coincident-image Hessian is not symmetric")
-      return
-   end if
-   do a = 1, 3
-      if (maxval(abs(sum(hess(:, a:6:3), dim=2))) > 1.0e-10_wp * scale) then
-         call test_failed(error, "Periodic coincident-image Hessian violates translation invariance")
-         return
-      end if
-   end do
+   call check_hessian_invariants(error, hess, scale)
 
-end subroutine test_periodic_coincident
+end subroutine test_eeq_3d_coincident
 
 
-subroutine test_invalid(error)
+!> Unprepared caches and mismatched weight dimensions must be rejected cleanly.
+subroutine test_invalid_response(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(error_type), allocatable :: expected
    type(structure_type) :: mol
    type(cache_container) :: cache
    class(mchrg_model_type), allocatable :: model
    real(wp) :: hess(3, 3), q(1)
 
-   call new(mol, [8], reshape([0.0_wp, 0.0_wp, 0.0_wp], [3, 1]))
+   call new(mol, num_atom, xyz_atom)
    call new_eeq2019_model(mol, model, error)
    if (allocated(error)) return
+
    hess = 0.125_wp
    call add_charge_hessian(model, mol, expected, [1.0_wp], hess, cache)
    if (.not. allocated(expected)) then
       call test_failed(error, "An unprepared response cache must be rejected")
       return
    end if
+
    call get_charges(model, mol, error, q, cache=cache)
    if (allocated(error)) return
+
    call add_charge_hessian(model, mol, expected, [1.0_wp, 2.0_wp], hess, cache)
    if (.not. allocated(expected)) then
       call test_failed(error, "Mismatched weight dimensions must be rejected")
       return
    end if
-   if (any(hess /= 0.125_wp)) call test_failed(error, "Rejected calls changed the Hessian")
-end subroutine test_invalid
+
+   if (any(hess /= 0.125_wp)) then
+      call test_failed(error, "Rejected calls changed the Hessian")
+   end if
+
+end subroutine test_invalid_response
+
 
 end module test_hessian
