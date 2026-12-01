@@ -330,6 +330,9 @@ subroutine solve(self, mol, solver, cache, error, &
    ! Print header
    call print_solve_header(print_unit, verbosity_solve, timer%get("setup"))
 
+   ! The inverse matrix is only retained for the charge derivatives
+   if (.not. cpq .and. allocated(cache%ainv)) deallocate(cache%ainv)
+
    if (add_lagr) then
       if (cpq) then
          ! The inverse matrix is needed for the charge derivatives
@@ -338,7 +341,6 @@ subroutine solve(self, mol, solver, cache, error, &
             & vrhs=cache%vrhs, ainv=cache%ainv, new_unit=print_unit, &
             & error=error)
       else
-         if (allocated(cache%ainv)) deallocate(cache%ainv)
          call solver%solve(tprod=tprod, xvec=xvec, &
             & vrhs=cache%vrhs, new_unit=print_unit, error=error)
       end if

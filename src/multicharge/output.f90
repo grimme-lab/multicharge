@@ -207,13 +207,16 @@ end subroutine write_ascii_results
 
 
 !> Write computed properties as a JSON object
-subroutine json_results(unit, indentation, energy, gradient, dqdr, charges, cn)
+subroutine json_results(unit, indentation, energy, gradient, dqdr, dqdL, &
+      & charges, cn)
    integer, intent(in) :: unit
    character(len=*), intent(in), optional :: indentation
    real(wp), intent(in), optional :: energy
    real(wp), intent(in), optional :: gradient(:, :)
    !> Derivative of the partial charges w.r.t. the Cartesian coordinates
    real(wp), intent(in), optional :: dqdr(:, :, :)
+   !> Derivative of the partial charges w.r.t. strain deformations
+   real(wp), intent(in), optional :: dqdL(:, :, :)
    real(wp), intent(in), optional :: charges(:)
    real(wp), intent(in), optional :: cn(:)
    character(len=:), allocatable :: indent, version_string
@@ -250,6 +253,13 @@ subroutine json_results(unit, indentation, energy, gradient, dqdr, charges, cn)
       if (allocated(indent)) write(unit, "(/,a)", advance="no") repeat(indent, 1)
       write(unit, jsonkey, advance="no") "dq/dr"
       array = reshape(dqdr, [size(dqdr)])
+      call write_json_array(unit, array, indent)
+   end if
+   if (present(dqdL)) then
+      write(unit, '(",")', advance="no")
+      if (allocated(indent)) write(unit, "(/,a)", advance="no") repeat(indent, 1)
+      write(unit, jsonkey, advance="no") "dq/dL"
+      array = reshape(dqdL, [size(dqdL)])
       call write_json_array(unit, array, indent)
    end if
    if (present(charges)) then

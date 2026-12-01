@@ -1910,6 +1910,8 @@ subroutine test_cache_solver_switch(error)
    real(wp), allocatable :: qvec(:), qref(:)
    real(wp), allocatable :: dqdr(:, :, :), dqdL(:, :, :)
    real(wp), allocatable :: dqdr_ref(:, :, :), dqdL_ref(:, :, :)
+   real(wp), allocatable :: energy(:), gradient(:, :), sigma(:, :)
+   real(wp), allocatable :: eref(:), gref(:, :), sref(:, :)
 
    call get_structure(mol, "MB16-43", "01")
    call new_eeqbc2025_model(mol, model, error)
@@ -1917,6 +1919,8 @@ subroutine test_cache_solver_switch(error)
    allocate(qvec(mol%nat), qref(mol%nat), &
       & dqdr(3, mol%nat, mol%nat), dqdL(3, 3, mol%nat), &
       & dqdr_ref(3, mol%nat, mol%nat), dqdL_ref(3, 3, mol%nat))
+   allocate(energy(mol%nat), gradient(3, mol%nat), sigma(3, 3), &
+      & eref(mol%nat), gref(3, mol%nat), sref(3, 3))
    call new_cg_solver(cg, cg_inp)
    call new_direct_solver(direct, direct_inp)
 
@@ -1925,25 +1929,45 @@ subroutine test_cache_solver_switch(error)
 
    call model%update(mol, error, cache, trans, grad=.true.)
    if (allocated(error)) return
-   call model%solve(mol, cg, cache, error, qvec=qvec)
+   energy(:) = 0.0_wp
+   gradient(:, :) = 0.0_wp
+   sigma(:, :) = 0.0_wp
+   call model%solve(mol, cg, cache, error, energy, gradient, sigma, qvec=qvec)
    if (allocated(error)) return
    if (any(abs(qvec - qref) > thr1)) then
       call test_failed(error, "CG charges do not match the direct solution")
       return
    end if
 
-   call model%solve(mol, direct, cache, error, qvec=qvec, dqdr=dqdr, dqdL=dqdL)
+   eref(:) = 0.0_wp
+   gref(:, :) = 0.0_wp
+   sref(:, :) = 0.0_wp
+   call model%solve(mol, direct, cache, error, eref, gref, sref, qvec, &
+      & dqdr, dqdL)
    if (allocated(error)) return
    if (any(abs(qvec - qref) > thr) .or. any(abs(dqdr - dqdr_ref) > thr) &
       & .or. any(abs(dqdL - dqdL_ref) > thr)) then
       call test_failed(error, "Direct solve on a reused cache differs")
       return
    end if
+   if (any(abs(energy - eref) > thr1) .or. any(abs(gradient - gref) > thr1) &
+      & .or. any(abs(sigma - sref) > thr1)) then
+      call test_failed(error, "CG energy derivatives do not match the direct solution")
+      return
+   end if
 
-   call model%solve(mol, cg, cache, error, qvec=qvec)
+   energy(:) = 0.0_wp
+   gradient(:, :) = 0.0_wp
+   sigma(:, :) = 0.0_wp
+   call model%solve(mol, cg, cache, error, energy, gradient, sigma, qvec=qvec)
    if (allocated(error)) return
-   if (any(abs(qvec - qref) > thr1)) then
+   if (any(abs(qvec - qref) > thr1) .or. any(abs(energy - eref) > thr1) &
+      & .or. any(abs(gradient - gref) > thr1) .or. any(abs(sigma - sref) > thr1)) then
       call test_failed(error, "CG solve on a reused cache differs")
+      return
+   end if
+   if (allocated(cache%ainv)) then
+      call test_failed(error, "CG solve retains the inverse matrix in the cache")
    end if
 
 end subroutine test_cache_solver_switch
