@@ -222,6 +222,9 @@ subroutine update(self, mol, error, cache, trans, grad)
       ! Set up the Wigner-Seitz cell
       call new_wignerseitz_cell(cache%wsc, mol, error)
       if (allocated(error)) return
+
+      ! Get full cmat sum over all WSC images (for get_xvec and xvec_derivs)
+      call get_cmat_3d(self, mol, cache%wsc, cache%dtrans, cache%cmat)
       if (grad) then
          ! Leave dcdr uninitialized for first-touch locality
          if (.not. allocated(cache%dcdr)) then
