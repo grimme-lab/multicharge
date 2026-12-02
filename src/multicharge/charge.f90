@@ -60,43 +60,43 @@ subroutine get_charges(mchrg_model, mol, error, qvec, dqdr, dqdL, cache)
 
    !> Retain the solution and Cartesian response for add_charge_hessian.
    !> Recompute after any change to the geometry, charge, or model.
-   type(mchrg_cache), intent(out), optional :: cache
+   type(mchrg_cache), intent(out), optional, target :: cache
 
-   type(mchrg_cache), allocatable :: local_cache
+   type(mchrg_cache), target :: local_cache
+   type(mchrg_cache), pointer :: ptr
    logical :: grad
    real(wp), allocatable :: trans(:, :)
    real(wp), allocatable :: dqdr_resp(:, :, :), dqdL_resp(:, :, :)
+   type(direct_solver) :: solver
 
-   class(direct_solver), allocatable :: solver
-   class(direct_input), allocatable :: solver_input
+   call new_direct_solver(solver, direct_input())
 
-   allocate(solver_input)
-   allocate(solver)
-   call new_direct_solver(solver, solver_input)
+   if (present(cache)) then
+      ptr => cache
+   else
+      ptr => local_cache
+   end if
 
-   grad = present(dqdr) .and. present(dqdL)
+   ! The charge Hessian needs the full inverse and the Cartesian response
+   grad = present(cache) .or. (present(dqdr) .and. present(dqdL))
 
    call get_lattice_points(mol%periodic, mol%lattice, &
       & mchrg_model%ncoord%cutoff, trans, error)
    if (allocated(error)) return
 
-   if (present(cache)) then
-      ! The charge Hessian needs the full inverse and the Cartesian response
+   call mchrg_model%update(mol, error, ptr, trans, grad)
+   if (allocated(error)) return
+
+   if (grad) then
       allocate(dqdr_resp(3, mol%nat, mol%nat), dqdL_resp(3, 3, mol%nat))
-      call mchrg_model%update(mol, error, cache, trans, .true.)
-      if (allocated(error)) return
-      call mchrg_model%solve(mol, solver, cache, error, &
+      call mchrg_model%solve(mol, solver, ptr, error, &
          & qvec=qvec, dqdr=dqdr_resp, dqdL=dqdL_resp, unit=output_unit)
       if (allocated(error)) return
       if (present(dqdr)) dqdr(:, :, :) = dqdr_resp
       if (present(dqdL)) dqdL(:, :, :) = dqdL_resp
-      call move_alloc(dqdr_resp, cache%dqdr)
+      if (present(cache)) call move_alloc(dqdr_resp, cache%dqdr)
    else
-      allocate(local_cache)
-      call mchrg_model%update(mol, error, local_cache, trans, grad)
-      if (allocated(error)) return
-      call mchrg_model%solve(mol, solver, local_cache, error, &
-         & qvec=qvec, dqdr=dqdr, dqdL=dqdL, unit=output_unit)
+      call mchrg_model%solve(mol, solver, ptr, error, qvec=qvec, unit=output_unit)
    end if
 
 end subroutine get_charges

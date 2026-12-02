@@ -360,7 +360,6 @@ subroutine test_numsigma(error, mol, model)
    energy(:) = 0.0_wp
    call model%update(mol, error, cache, trans, grad)
    if (allocated(error)) return
-   call model%get_capacitance_matrix(mol, ndim, cache)
    call model%solve(mol, solver, cache, error, &
       & gradient=gradient, sigma=sigma, unit=output_unit)
    if (allocated(error)) return
@@ -422,16 +421,14 @@ subroutine test_dbdr(error, mol, model)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
          call model%update(mol, error, cache, trans, grad=.false.)
          if (allocated(error)) return
-         call model%get_capacitance_matrix(mol, ndim, cache)
-         call model%get_xvec(mol, ndim, cache, xvecr)
+         call model%get_xvec(mol, cache, xvecr, ndim == mol%nat + 1)
 
          ! Left-hand side
          xvecl(:) = 0.0_wp
          mol%xyz(ic, iat) = mol%xyz(ic, iat) - 2 * step
          call model%update(mol, error, cache, trans, grad=.false.)
          if (allocated(error)) return
-         call model%get_capacitance_matrix(mol, ndim, cache)
-         call model%get_xvec(mol, ndim, cache, xvecl)
+         call model%get_xvec(mol, cache, xvecl, ndim == mol%nat + 1)
 
          mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
          numgrad(ic, iat, :) = 0.5_wp * (xvecr(:) - xvecl(:)) / step
@@ -441,9 +438,8 @@ subroutine test_dbdr(error, mol, model)
    ! Analytical gradient
    call model%update(mol, error, cache, trans, grad)
    if (allocated(error)) return
-   call model%get_capacitance_matrix(mol, ndim, cache)
-   call model%get_xvec(mol, ndim, cache, xvecl) ! need to call this for xtmp in cache (eeqbc)
-   call model%get_xvec_derivs(mol, ndim, cache, dbdr, dbdL)
+   call model%get_xvec(mol, cache, xvecl, ndim == mol%nat + 1) ! need to call this for xtmp in cache (eeqbc)
+   call model%get_xvec_derivs(mol, cache, dbdr, dbdL)
 
    if (any(abs(dbdr(:, :, :) - numgrad(:, :, :)) > thr2)) then
       call test_failed(error, "Derivative of the b vector does not match")
@@ -514,8 +510,7 @@ subroutine test_dbdL(error, mol, model)
          lattr(:, :) = matmul(eps, trans)
          call model%update(mol, error, cache, lattr, grad=.false.)
          if (allocated(error)) return
-         call model%get_capacitance_matrix(mol, ndim, cache)
-         call model%get_xvec(mol, ndim, cache, xvecr)
+         call model%get_xvec(mol, cache, xvecr, ndim == mol%nat + 1)
 
          ! Left-hand side
          xvecl(:) = 0.0_wp
@@ -525,8 +520,7 @@ subroutine test_dbdL(error, mol, model)
          lattr(:, :) = matmul(eps, trans)
          call model%update(mol, error, cache, lattr, grad=.false.)
          if (allocated(error)) return
-         call model%get_capacitance_matrix(mol, ndim, cache)
-         call model%get_xvec(mol, ndim, cache, xvecl)
+         call model%get_xvec(mol, cache, xvecl, ndim == mol%nat + 1)
 
          eps(jc, ic) = eps(jc, ic) + step
          mol%xyz(:, :) = xyz
@@ -541,9 +535,8 @@ subroutine test_dbdL(error, mol, model)
    ! Analytical gradient
    call model%update(mol, error, cache, trans, grad)
    if (allocated(error)) return
-   call model%get_capacitance_matrix(mol, ndim, cache)
-   call model%get_xvec(mol, ndim, cache, xvecl) ! need to call this for xtmp in cache (eeqbc)
-   call model%get_xvec_derivs(mol, ndim, cache, dbdr, dbdL)
+   call model%get_xvec(mol, cache, xvecl, ndim == mol%nat + 1) ! need to call this for xtmp in cache (eeqbc)
+   call model%get_xvec_derivs(mol, cache, dbdr, dbdL)
 
    if (any(abs(dbdL(:, :, :) - numsigma(:, :, :)) > thr2)) then
       call test_failed(error, "Derivative of the b vector does not match")
@@ -588,6 +581,8 @@ subroutine test_dadr(error, mol, model)
    ndim = mol%nat
    call new_cg_test_solver(mol, model, tol, maxiter, verbosity, solver, error)
    if (allocated(error)) return
+   ! The direct solver includes the charge constraint
+   if (.not. solver%need_pos_def) ndim = mol%nat + 1
 
    allocate(cache)
 
@@ -625,16 +620,14 @@ subroutine test_dadr(error, mol, model)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
          call model%update(mol, error, cache, trans, grad=.false.)
          if (allocated(error)) return
-         call model%get_capacitance_matrix(mol, ndim, cache)
-         call model%get_coulomb_matrix(mol, ndim, cache)
+         call model%get_coulomb_matrix(mol, cache, ndim == mol%nat + 1)
          amatr1 = cache%amat
 
          ! Second right-hand side (x+2h)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
          call model%update(mol, error, cache, trans, grad=.false.)
          if (allocated(error)) return
-         call model%get_capacitance_matrix(mol, ndim, cache)
-         call model%get_coulomb_matrix(mol, ndim, cache)
+         call model%get_coulomb_matrix(mol, cache, ndim == mol%nat + 1)
          amatr2 = cache%amat
 
          ! Return to original position before calculating left sides
@@ -644,16 +637,14 @@ subroutine test_dadr(error, mol, model)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) - step
          call model%update(mol, error, cache, trans, grad=.false.)
          if (allocated(error)) return
-         call model%get_capacitance_matrix(mol, ndim, cache)
-         call model%get_coulomb_matrix(mol, ndim, cache)
+         call model%get_coulomb_matrix(mol, cache, ndim == mol%nat + 1)
          amatl1 = cache%amat
 
          ! Second left-hand side (x-2h)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) - step
          call model%update(mol, error, cache, trans, grad=.false.)
          if (allocated(error)) return
-         call model%get_capacitance_matrix(mol, ndim, cache)
-         call model%get_coulomb_matrix(mol, ndim, cache)
+         call model%get_coulomb_matrix(mol, cache, ndim == mol%nat + 1)
          amatl2 = cache%amat
 
          ! Return to original position
@@ -674,9 +665,8 @@ subroutine test_dadr(error, mol, model)
    ! Analytical gradient
    call model%update(mol, error, cache, trans, grad)
    if (allocated(error)) return
-   call model%get_capacitance_matrix(mol, ndim, cache)
    allocate(dadr(3, mol%nat, ndim), dadL(3, 3, ndim))
-   call model%get_coulomb_derivs(mol, ndim, cache, qvec, dadr, dadL)
+   call model%get_coulomb_derivs(mol, cache, qvec, dadr, dadL)
 
    if (any(abs(dadr(:, :, :) - numgrad(:, :, :)) > thr2_local)) then
       call test_failed(error, "Derivative of the A matrix does not match")
@@ -723,6 +713,8 @@ subroutine test_dadL(error, mol, model)
    ndim = mol%nat
    call new_cg_test_solver(mol, model, tol, maxiter, verbosity, solver, error)
    if (allocated(error)) return
+   ! The direct solver includes the charge constraint
+   if (.not. solver%need_pos_def) ndim = mol%nat + 1
 
    allocate(cache)
 
@@ -760,8 +752,7 @@ subroutine test_dadL(error, mol, model)
          lattr(:, :) = matmul(eps, trans)
          call model%update(mol, error, cache, lattr, grad=.false.)
          if (allocated(error)) return
-         call model%get_capacitance_matrix(mol, ndim, cache)
-         call model%get_coulomb_matrix(mol, ndim, cache)
+         call model%get_coulomb_matrix(mol, cache, ndim == mol%nat + 1)
          if (allocated(error)) exit lp
          amatr = cache%amat
 
@@ -772,8 +763,7 @@ subroutine test_dadL(error, mol, model)
          lattr(:, :) = matmul(eps, trans)
          call model%update(mol, error, cache, lattr, grad=.false.)
          if (allocated(error)) return
-         call model%get_capacitance_matrix(mol, ndim, cache)
-         call model%get_coulomb_matrix(mol, ndim, cache)
+         call model%get_coulomb_matrix(mol, cache, ndim == mol%nat + 1)
          if (allocated(error)) exit lp
          amatl = cache%amat
 
@@ -792,9 +782,8 @@ subroutine test_dadL(error, mol, model)
 
    call model%update(mol, error, cache, trans, grad)
    if (allocated(error)) return
-   call model%get_capacitance_matrix(mol, ndim, cache)
    allocate(dadr(3, mol%nat, ndim), dadL(3, 3, ndim))
-   call model%get_coulomb_derivs(mol, ndim, cache, qvec, dadr, dadL)
+   call model%get_coulomb_derivs(mol, cache, qvec, dadr, dadL)
    if (allocated(error)) return
 
    if (any(abs(dadL(:, :, :) - numsigma(:, :, :)) > thr2_local)) then

@@ -33,7 +33,7 @@ module multicharge_model_eeq
    use multicharge_ewald, only: ewald_data, ewald_work, get_ewald_setup, &
       & prepare_amat_rec, prepare_damat_rec, prepare_hess_rec, &
       & get_amat_rec, get_damat_rec, get_hess_rec
-   use multicharge_model_cache, only: mchrg_cache, ensure_shape
+   use multicharge_model_cache, only: mchrg_cache
    use multicharge_model_hessian, only: coulomb_kernel, radial_hessian, &
       & add_pair_hessian, add_pair_block
    use multicharge_model_type, only: mchrg_model_type
@@ -49,9 +49,6 @@ module multicharge_model_eeq
 
       !> Update and allocate cache
       procedure :: update
-
-      !> Calculate capacitance matrix
-      procedure :: get_capacitance_matrix
 
       !> Calculate Coulomb matrix
       procedure :: get_coulomb_matrix
@@ -154,14 +151,15 @@ subroutine update(self, mol, error, cache, trans, grad)
    !> Flag to compute derivatives
    logical, intent(in) :: grad
 
-   call ensure_shape(cache%cn, mol%nat)
+   if (.not. allocated(cache%cn)) allocate(cache%cn(mol%nat))
+   if (.not. allocated(cache%vrhs)) allocate(cache%vrhs(mol%nat + 1))
 
    cache%grad = grad
 
    ! Refer CN arrays in cache
    if (grad) then
-      call ensure_shape(cache%dcndr, 3, mol%nat, mol%nat)
-      call ensure_shape(cache%dcndL, 3, 3, mol%nat)
+      if (.not. allocated(cache%dcndr)) allocate(cache%dcndr(3, mol%nat, mol%nat))
+      if (.not. allocated(cache%dcndL)) allocate(cache%dcndL(3, 3, mol%nat))
       call self%ncoord%get_coordination_number(mol, trans, cache%cn, &
          & cache%dcndr, cache%dcndL)
    else
@@ -187,41 +185,23 @@ subroutine update(self, mol, error, cache, trans, grad)
 end subroutine update
 
 
-!> No-op override: the EEQ model does not use a capacitance matrix
-subroutine get_capacitance_matrix(self, mol, ndim, cache)
-
-   !> Electronegativity equilibration model
-   class(eeq_model), intent(in) :: self
-
-   !> Molecular structure data
-   type(structure_type), intent(in) :: mol
-
-   !> Dimension of the linear system
-   integer, intent(in) :: ndim
-
-   !> Cache for the charge model
-   type(mchrg_cache), intent(inout) :: cache
-
-end subroutine get_capacitance_matrix
-
-
 !> Evaluate the right-hand side (electronegativity vector)
-subroutine get_xvec(self, mol, ndim, cache, xvec)
+subroutine get_xvec(self, mol, cache, xvec, qcons)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
 
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
-
-   !> Dimension of the linear system
-   integer, intent(in) :: ndim
 
    !> Cache for the charge model
    type(mchrg_cache), intent(inout) :: cache
 
    !> Electronegativity vector, total charge in the last entry
    real(wp), intent(out) :: xvec(:)
+
+   !> Include the total charge constraint
+   logical, intent(in) :: qcons
 
    integer :: iat, izp
    real(wp) :: tmp
@@ -233,22 +213,19 @@ subroutine get_xvec(self, mol, ndim, cache, xvec)
       tmp = self%kcnchi(izp) / sqrt(cache%cn(iat) + reg)
       xvec(iat) = -self%chi(izp) + tmp * cache%cn(iat)
    end do
-   if (ndim == mol%nat + 1) xvec(mol%nat + 1) = mol%charge
+   if (qcons) xvec(mol%nat + 1) = mol%charge
 
 end subroutine get_xvec
 
 
 !> Evaluate the derivatives of the electronegativity vector
-subroutine get_xvec_derivs(self, mol, ndim, cache, dxdr, dxdL)
+subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
 
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
-
-   !> Dimension of the linear system
-   integer, intent(in) :: ndim
 
    !> Cache for the charge model
    type(mchrg_cache), intent(inout) :: cache
@@ -279,7 +256,7 @@ end subroutine get_xvec_derivs
 
 
 !> Evaluate the Coulomb matrix
-subroutine get_coulomb_matrix(self, mol, ndim, cache)
+subroutine get_coulomb_matrix(self, mol, cache, qcons)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -287,18 +264,23 @@ subroutine get_coulomb_matrix(self, mol, ndim, cache)
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
 
-   !> Dimension of the linear system
-   integer, intent(in) :: ndim
-
    !> Cache for the charge model
    type(mchrg_cache), intent(inout) :: cache
 
-   call ensure_shape(cache%amat, ndim, ndim)
+   !> Include the total charge constraint
+   logical, intent(in) :: qcons
 
    if (any(mol%periodic)) then
       call get_amat_pbc(self, mol, cache%wsc, cache%ewald, cache%amat)
    else
       call get_amat_0d(self, mol, cache%amat)
+   end if
+
+   if (qcons) then
+      ! Border the matrix with the total charge constraint
+      cache%amat(mol%nat + 1, 1:mol%nat + 1) = 1.0_wp
+      cache%amat(1:mol%nat + 1, mol%nat + 1) = 1.0_wp
+      cache%amat(mol%nat + 1, mol%nat + 1) = 0.0_wp
    end if
 
 end subroutine get_coulomb_matrix
@@ -342,12 +324,6 @@ subroutine get_amat_0d(self, mol, amat)
       amat(iat, jat) = tmp
    end do
    !$omp end parallel do
-
-   if (size(amat, 1) == mol%nat + 1) then
-      amat(mol%nat + 1, 1:mol%nat + 1) = 1.0_wp
-      amat(1:mol%nat + 1, mol%nat + 1) = 1.0_wp
-      amat(mol%nat + 1, mol%nat + 1) = 0.0_wp
-   end if
 
 end subroutine get_amat_0d
 
@@ -434,12 +410,6 @@ subroutine get_amat_pbc(self, mol, wsc, ewald, amat)
    end do
    !$omp end parallel do
 
-   if (size(amat, 1) == mol%nat + 1) then
-      amat(mol%nat + 1, 1:mol%nat + 1) = 1.0_wp
-      amat(1:mol%nat + 1, mol%nat + 1) = 1.0_wp
-      amat(mol%nat + 1, mol%nat + 1) = 0.0_wp
-   end if
-
 end subroutine get_amat_pbc
 
 
@@ -479,16 +449,13 @@ end subroutine get_amat_dir
 
 
 !> Evaluate the derivatives of the Coulomb matrix contracted with a charge vector
-subroutine get_coulomb_derivs(self, mol, ndim, cache, qvec, dadr, dadL)
+subroutine get_coulomb_derivs(self, mol, cache, qvec, dadr, dadL)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
 
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
-
-   !> Dimension of the linear system
-   integer, intent(in) :: ndim
 
    !> Cache for the charge model
    type(mchrg_cache), intent(inout) :: cache
@@ -502,26 +469,17 @@ subroutine get_coulomb_derivs(self, mol, ndim, cache, qvec, dadr, dadL)
    !> Derivative of the Coulomb matrix w.r.t. lattice strain
    real(wp), intent(out), contiguous :: dadL(:, :, :)
 
-   integer :: iat
-   real(wp), allocatable :: atrace(:, :)
-
-   allocate(atrace(3, mol%nat))
-
    if (any(mol%periodic)) then
-      call get_damat_pbc(self, mol, cache%wsc, cache%ewald, qvec, dadr, dadL, &
-         & atrace)
+      call get_damat_pbc(self, mol, cache%wsc, cache%ewald, qvec, dadr, dadL)
    else
-      call get_damat_0d(self, mol, qvec, dadr, dadL, atrace)
+      call get_damat_0d(self, mol, qvec, dadr, dadL)
    end if
-   do iat = 1, mol%nat
-      dadr(:, iat, iat) = atrace(:, iat) + dadr(:, iat, iat)
-   end do
 
 end subroutine get_coulomb_derivs
 
 
 !> Coulomb matrix derivatives for a molecular structure
-subroutine get_damat_0d(self, mol, qvec, dadr, dadL, atrace)
+subroutine get_damat_0d(self, mol, qvec, dadr, dadL)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -538,12 +496,11 @@ subroutine get_damat_0d(self, mol, qvec, dadr, dadL, atrace)
    !> Derivative of the Coulomb matrix w.r.t. lattice strain
    real(wp), intent(out) :: dadL(:, :, :)
 
-   !> On-site trace of the position derivatives
-   real(wp), intent(out) :: atrace(:, :)
-
    integer :: iat, jat, izp, jzp, ipair, npair
    real(wp) :: vec(3), r2, gam, arg, dtmp, dG(3), dS(3, 3)
+   real(wp) :: atrace(3, mol%nat)
 
+   ! On-site trace of the position derivatives
    atrace(:, :) = 0.0_wp
    dadL(:, :, :) = 0.0_wp
    npair = mol%nat*(mol%nat+1)/2
@@ -583,11 +540,15 @@ subroutine get_damat_0d(self, mol, qvec, dadr, dadL, atrace)
    !$omp end do
    !$omp end parallel
 
+   do iat = 1, mol%nat
+      dadr(:, iat, iat) = atrace(:, iat)
+   end do
+
 end subroutine get_damat_0d
 
 
 !> Coulomb matrix derivatives for a 1D, 2D, or 3D periodic structure (Ewald sum)
-subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL, atrace)
+subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -610,12 +571,10 @@ subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL, atrace)
    !> Derivative of the Coulomb matrix w.r.t. lattice strain
    real(wp), intent(out) :: dadL(:, :, :)
 
-   !> On-site trace of the position derivatives
-   real(wp), intent(out) :: atrace(:, :)
-
    integer :: iat, jat, izp, jzp, img, ipair, npair
    real(wp) :: gam, wsw, rij(3), vec(3), ds_self(3, 3)
    real(wp) :: dg(3), ds(3, 3), dgd(3), dsd(3, 3), dgr(3), dsr(3, 3)
+   real(wp) :: atrace(3, mol%nat)
    real(wp), allocatable :: self_strain(:, :, :)
    type(ewald_work) :: work
 
@@ -629,6 +588,7 @@ subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL, atrace)
       self_strain(:, :, izp) = dsd + ds_self
    end do
 
+   ! On-site trace of the position derivatives
    atrace(:, :) = 0.0_wp
    dadL(:, :, :) = 0.0_wp
    npair = mol%nat * (mol%nat + 1) / 2
@@ -681,6 +641,10 @@ subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL, atrace)
    end do
    !$omp end do
    !$omp end parallel
+
+   do iat = 1, mol%nat
+      dadr(:, iat, iat) = atrace(:, iat)
+   end do
 
 end subroutine get_damat_pbc
 

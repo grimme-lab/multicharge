@@ -745,16 +745,17 @@ pure subroutine mchrg_dgemv(amat, xvec, yvec, alpha, beta, trans)
 end subroutine mchrg_dgemv
 
 
-pure subroutine mchrg_ssymv(amat, xvec, yvec, uplo, alpha, beta)
+pure subroutine mchrg_ssymv(amat, xvec, yvec, uplo, alpha, beta, n)
    real(sp), intent(in) :: amat(:, :)
    real(sp), intent(in) :: xvec(:)
    real(sp), intent(inout) :: yvec(:)
    character(len=1), intent(in), optional :: uplo
    real(sp), intent(in), optional :: alpha
    real(sp), intent(in), optional :: beta
+   integer, intent(in), optional :: n
    character(len=1) :: ula
    real(sp) :: a, b
-   integer(ik) :: incx, incy, n, lda
+   integer(ik) :: incx, incy, nn, lda
    if (present(alpha)) then
       a = alpha
    else
@@ -773,21 +774,26 @@ pure subroutine mchrg_ssymv(amat, xvec, yvec, uplo, alpha, beta)
    incx = 1_ik
    incy = 1_ik
    lda = max(1, size(amat, 1))
-   n = size(amat, 2)
-   call blas_symv(ula, n, a, amat, lda, xvec, incx, b, yvec, incy)
+   if (present(n)) then
+      nn = n
+   else
+      nn = size(amat, 2)
+   end if
+   call blas_symv(ula, nn, a, amat, lda, xvec, incx, b, yvec, incy)
 end subroutine mchrg_ssymv
 
 
-pure subroutine mchrg_dsymv(amat, xvec, yvec, uplo, alpha, beta)
+pure subroutine mchrg_dsymv(amat, xvec, yvec, uplo, alpha, beta, n)
    real(dp), intent(in) :: amat(:, :)
    real(dp), intent(in) :: xvec(:)
    real(dp), intent(inout) :: yvec(:)
    character(len=1), intent(in), optional :: uplo
    real(dp), intent(in), optional :: alpha
    real(dp), intent(in), optional :: beta
+   integer, intent(in), optional :: n
    character(len=1) :: ula
    real(dp) :: a, b
-   integer(ik) :: incx, incy, n, lda
+   integer(ik) :: incx, incy, nn, lda
    if (present(alpha)) then
       a = alpha
    else
@@ -806,8 +812,12 @@ pure subroutine mchrg_dsymv(amat, xvec, yvec, uplo, alpha, beta)
    incx = 1_ik
    incy = 1_ik
    lda = max(1, size(amat, 1))
-   n = size(amat, 2)
-   call blas_symv(ula, n, a, amat, lda, xvec, incx, b, yvec, incy)
+   if (present(n)) then
+      nn = n
+   else
+      nn = size(amat, 2)
+   end if
+   call blas_symv(ula, nn, a, amat, lda, xvec, incx, b, yvec, incy)
 end subroutine mchrg_dsymv
 
 

@@ -14,14 +14,16 @@
 ! limitations under the License.
 
 module test_hessian
-   use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
-   use mctc_env, only: wp
-   use mctc_env_testing, only: new_unittest, unittest_type, error_type, test_failed
-   use mctc_io, only: structure_type, new
-   use mstore, only: get_structure
-   use multicharge, only: get_charges, add_charge_hessian, mchrg_cache
-   use multicharge_model, only: mchrg_model_type
-   use multicharge_param, only: mchrg_model, new_eeq2019_model, new_eeqbc2025_model
+   use, intrinsic :: ieee_arithmetic, only : ieee_is_nan
+   use mctc_env, only : wp
+   use mctc_env_testing, only : new_unittest, unittest_type, error_type, &
+      & test_failed
+   use mctc_io, only : structure_type, new
+   use mstore, only : get_structure
+   use multicharge, only : get_charges, add_charge_hessian, mchrg_cache
+   use multicharge_model, only : mchrg_model_type
+   use multicharge_param, only : mchrg_model, new_eeq2019_model, &
+      & new_eeqbc2025_model
    implicit none
    private
 

@@ -14,17 +14,14 @@
 ! limitations under the License.
 
 !> @file multicharge/solver/cg.f90
-!> Provides implementation of the conjugate gradient solver for linear systems
-!> of equations
+!> Provides implementation of the preconditioned conjugate gradient solver
+!> for linear systems of equations
 
-!> Conjugate gradient solver
+!> Preconditioned conjugate gradient solver
 module multicharge_solver_cg
    use, intrinsic :: iso_fortran_env, only : output_unit
-   use mctc_env, only : error_type, fatal_error, timer_type, wp
-   use multicharge_blas, only : axpy, dot, scal
-   use multicharge_output, only : print_cg_convergence, print_cg_final, &
-      & print_cg_header, print_cg_iteration
-   use multicharge_solver_trialprod, only : trialprod
+   use mctc_env, only : error_type, fatal_error, wp
+   use multicharge_blas, only : axpy, dot, scal, symv
    use multicharge_solver_type, only : mchrg_solver_input, mchrg_solver_type
    implicit none
    private
@@ -32,46 +29,40 @@ module multicharge_solver_cg
    public :: cg_solver, new_cg_solver, cg_input
 
 
-   !> Input configuration for the conjugate-gradient solver
+   !> Input configuration for the preconditioned conjugate gradient solver
    type, extends(mchrg_solver_input) :: cg_input
-
       !> Maximum number of iterations
       integer, allocatable :: cgmiter
-
       !> Convergence tolerance
       real(wp), allocatable :: cgtol
-
+      !> Accuracy scaling the default tolerance
+      real(wp), allocatable :: accuracy
       !> Output verbosity
       integer, allocatable :: verbosity
-
+      !> Output unit
+      integer, allocatable :: unit
    end type cg_input
 
-   !> Conjugate-gradient solver with a Jacobi preconditioner
+   !> Conjugate gradient solver with a Jacobi preconditioner
    type, extends(mchrg_solver_type) :: cg_solver
-
       !> Maximum number of iterations
-      integer, allocatable :: cgmiter
-
+      integer :: cgmiter
       !> Convergence tolerance
-      real(wp), allocatable :: cgtol
-
+      real(wp) :: cgtol
       !> Output verbosity
-      integer, allocatable :: verbosity
+      integer :: verbosity
+      !> Output unit
+      integer :: unit
    contains
-
       !> Solve the linear system iteratively
       procedure :: solve
-
    end type cg_solver
-
-   !> Positive number used to prevent division by zero
-   real(wp), parameter :: eps = tiny(1.0_wp)
 
    !> Default maximum number of iterations
    integer, parameter :: cgmiter_def = 1000
 
    !> Default convergence tolerance
-   real(wp), parameter :: cgtol_def = 1.0e-15_wp
+   real(wp), parameter :: cgtol_def = 1.0e-12_wp
 
    !> Default output verbosity
    integer, parameter :: verbosity_def = 0
@@ -80,214 +71,241 @@ module multicharge_solver_cg
 contains
 
 
-!> Construct a conjugate-gradient solver from its input configuration
-subroutine new_cg_solver(self, input)
+!> Construct a conjugate gradient solver from its input configuration
+subroutine new_cg_solver(self, input, error)
 
-   !> Conjugate-gradient solver instance
+   !> Conjugate gradient solver instance
    class(cg_solver), intent(out) :: self
 
-   !> Conjugate-gradient solver configuration
+   !> Conjugate gradient solver configuration
    type(cg_input), intent(in) :: input
 
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
    self%need_pos_def = .true.
+
    if (allocated(input%cgmiter)) then
       self%cgmiter = input%cgmiter
    else
       self%cgmiter = cgmiter_def
    end if
+   if (self%cgmiter <= 0) then
+      call fatal_error(error, "Maximal number of CG iterations must be positive.")
+      return
+   end if
 
    if (allocated(input%cgtol)) then
       self%cgtol = input%cgtol
+   else if (allocated(input%accuracy)) then
+      self%cgtol = cgtol_def * input%accuracy
    else
       self%cgtol = cgtol_def
    end if
+   if (.not. self%cgtol > 0.0_wp) then
+      call fatal_error(error, "CG convergence tolerance must be positive.")
+      return
+   end if
+
    if (allocated(input%verbosity)) then
       self%verbosity = input%verbosity
    else
       self%verbosity = verbosity_def
    end if
 
+   if (allocated(input%unit)) then
+      self%unit = input%unit
+   else
+      self%unit = output_unit
+   end if
+
 end subroutine new_cg_solver
 
 
-!> Solve a linear system with a diagonally preconditioned CG method
-subroutine solve(self, tprod, xvec, vrhs, prec, ainv, new_unit, error)
+!> Solve a linear system with the Jacobi-preconditioned CG method
+subroutine solve(self, amat, xvec, vrhs, error, ainv)
 
-   !> Conjugate-gradient solver instance
+   !> Conjugate gradient solver instance
    class(cg_solver), intent(in) :: self
 
-   !> Trial product operator representing the linear system matrix
-   class(trialprod), intent(inout) :: tprod
+   !> Symmetric positive-definite coefficient matrix
+   real(wp), intent(in) :: amat(:, :)
 
    !> Right-hand side vector
    real(wp), intent(in) :: xvec(:)
 
-   !> On input: initial guess; on output: solution
-   real(wp), intent(inout), contiguous :: vrhs(:)
-
-   !> Diagonal preconditioner (inverse diagonal), computed by the caller
-   real(wp), intent(in), optional :: prec(:)
-
-   !> Inverse matrix, not available for the iterative solver
-   real(wp), intent(out), optional :: ainv(:, :)
-
-   !> Output unit
-   integer, intent(in), optional :: new_unit
+   !> Solution vector
+   real(wp), intent(out), contiguous :: vrhs(:)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   integer :: maxit, it, ndim, unit
-   logical :: converged
-   real(wp) :: tol, tol_square, xvecnorm, resnorm, rel_resnorm
-   real(wp) :: denom, step, updfact, resdot_old, resdot_new
-   real(wp), allocatable :: dir(:), res(:), precres(:), adir(:)
-   type(timer_type) :: timer
+   !> Inverse matrix, not available for the iterative solver
+   real(wp), intent(out), optional :: ainv(:, :)
 
-   ! CG cannot compute the inverse matrix
+   integer :: it, ic, ndim
+   logical :: converged
+   real(wp) :: tol_square, xvecnorm, resnorm, rel_resnorm
+   real(wp) :: denom, step, updfact, resdot_old, resdot_new
+   real(wp), allocatable :: prec(:), dir(:), res(:), precres(:), adir(:)
+
    if (present(ainv)) then
       call fatal_error(error, &
          & "The inverse matrix cannot be calculated using an iterative solver.")
       return
    end if
 
-   if (self%cgmiter <= 0) then
-      call fatal_error(error, "Maximal number of CG iterations must be positive.")
-      return
-   end if
-
-   if (.not. self%cgtol > 0.0_wp) then
-      call fatal_error(error, "CG convergence tolerance must be positive.")
-      return
-   end if
-
-   if (present(new_unit)) then
-      unit = new_unit
-   else
-      unit = output_unit
-   end if
-
-   ! Dimensions check
    ndim = size(xvec)
-   if (size(vrhs) /= ndim) then
-      call fatal_error(error, "Dimension mismatch between xvec and vrhs.")
-      return
-   end if
+   allocate(prec(ndim), res(ndim), dir(ndim), precres(ndim), adir(ndim))
 
-   if (.not. present(prec)) then
-      call fatal_error(error, "CG requires a precomputed preconditioner.")
-      return
-   end if
+   ! Jacobi preconditioner
+   do ic = 1, ndim
+      prec(ic) = 1.0_wp / (amat(ic, ic) + tiny(1.0_wp))
+   end do
 
-   if (size(prec) /= ndim) then
-      call fatal_error(error, "Dimension mismatch of the preconditioner.")
-      return
-   end if
+   ! Jacobi initial guess
+   vrhs(:) = prec * xvec
 
-   tol = self%cgtol
-   tol_square = tol**2
-   maxit = self%cgmiter
+   ! Initial residual and preconditioned residual
+   call symv(amat, vrhs, adir)
+   res(:) = xvec - adir
+   precres(:) = prec * res
+   dir(:) = precres
 
-   allocate(res(ndim), dir(ndim), precres(ndim), adir(ndim))
-
-   if (self%verbosity > 1) call timer%push("total")
-   if (self%verbosity > 1) call timer%push("initialization")
-
-   ! Initial residual
-   call tprod%multiply(vrhs, adir)
-   res(:) = xvec(:) - adir(:)
-
-   ! Initial preconditioned residual precres = M^-1 * res
-   precres(:) = res(:) * prec(:)
-   dir(:) = precres(:)
-
-   ! Initial norm
+   ! Converge the residual relative to the right-hand side
+   tol_square = self%cgtol**2
    xvecnorm = dot(xvec, xvec)
    if (xvecnorm < tol_square) xvecnorm = 1.0_wp
-
-   ! Initial resnorm and res^T * precres
    resnorm = dot(res, res)
    resdot_old = dot(res, precres)
    converged = resnorm / xvecnorm <= tol_square
 
-   if (self%verbosity > 1) call timer%pop
+   call print_cg_header(self%unit, self%verbosity, self%cgmiter, self%cgtol)
 
-   ! Print header
-   call print_cg_header(unit, self%verbosity, maxit, tol, timer)
+   it = 0
+   do while (.not. converged)
+      it = it + 1
+      if (it > self%cgmiter) then
+         call fatal_error(error, "CG did not converge within max iterations.")
+         return
+      end if
 
-   ! Main CG iteration loop
-   do it = 1, maxit
+      call symv(amat, dir, adir)
 
-      if (self%verbosity > 1) call timer%push("iteration")
-
-      ! Matrix-vector product
-      call tprod%multiply(dir, adir)
-
-      ! Non-positive curvature breaks down the iteration, unless the
-      ! search direction vanished for an already converged residual
+      ! Non-positive curvature breaks down the iteration
       denom = dot(dir, adir)
       if (.not. denom > 0.0_wp) then
-         if (self%verbosity > 1) call timer%pop
-         exit
+         call fatal_error(error, "CG breakdown: non-positive curvature, "//&
+            & "the coefficient matrix is not positive definite.")
+         return
       end if
 
-      ! Step length step = (res^T * precres) / (dir^T * amat * dir)
-      step = resdot_old / (denom + eps)
-
-      ! Update solution vrhs = vrhs + step * dir
+      ! Update solution and residual along the search direction
+      step = resdot_old / denom
       call axpy(xvec=dir, yvec=vrhs, alpha=step)
-      ! Update residual res = res - step * amat * dir
       call axpy(xvec=adir, yvec=res, alpha=-step)
 
-      ! Compute the new residual norm
       resnorm = dot(res, res)
-
-      ! Relative residual norm to check convergence
       rel_resnorm = resnorm / xvecnorm
-
+      call print_cg_iteration(self%unit, self%verbosity, it, sqrt(resnorm), step, &
+         & sqrt(rel_resnorm))
       converged = rel_resnorm <= tol_square
-      if (converged) then
-         if (self%verbosity > 1) call timer%pop
-         call print_cg_convergence(unit, it, sqrt(resnorm), self%verbosity)
-         exit
-      end if
+      if (converged) exit
 
-      ! Updated preconditioned residual
-      precres(:) = prec(:) * res(:)
-
-      ! Update search direction
+      ! Update the search direction with the preconditioned residual
+      precres(:) = prec * res
       resdot_new = dot(res, precres)
-      updfact = resdot_new / (resdot_old + eps)
+      updfact = resdot_new / (resdot_old + tiny(1.0_wp))
       resdot_old = resdot_new
       call scal(alpha=updfact, xvec=dir)
       call axpy(xvec=precres, yvec=dir, alpha=1.0_wp)
-
-      ! Stop the iteration timer
-      if (self%verbosity > 1) call timer%pop
-
-      ! Print iteration progress
-      call print_cg_iteration(unit, it, sqrt(resnorm), step, sqrt(rel_resnorm), &
-         & self%verbosity, timer)
-
    end do
 
-   ! Stop the total timer
-   if (self%verbosity > 1) call timer%pop
-
-   if (.not. converged) then
-      if (it > maxit) then
-         call fatal_error(error, "CG did not converge within max iterations.")
-      else
-         call fatal_error(error, "CG breakdown: non-positive curvature, "//&
-            & "the coefficient matrix is not positive definite.")
-      end if
-      return
-   end if
-
-   ! Print final summary
-   call print_cg_final(unit, timer, self%verbosity)
+   call print_cg_convergence(self%unit, self%verbosity, it, sqrt(resnorm))
 
 end subroutine solve
+
+
+!> Print the header of the CG iterations
+subroutine print_cg_header(unit, verbosity, maxit, tol)
+
+   !> Output unit
+   integer, intent(in) :: unit
+
+   !> Verbosity level
+   integer, intent(in) :: verbosity
+
+   !> Maximum number of iterations
+   integer, intent(in) :: maxit
+
+   !> Convergence tolerance
+   real(wp), intent(in) :: tol
+
+   if (verbosity > 0) then
+      write(unit, "(a)") "Using Preconditioned Conjugate Gradient Solver"
+      write(unit, "(a)")
+      write(unit, "(a, 1x, i6)") "Max iterations : ", maxit
+      write(unit, "(a, 1x, es10.2)") "Tolerance      : ", tol
+      write(unit, "(a)") "Preconditioner : Jacobi (Diagonal)"
+      write(unit, "(a)") ""
+      write(unit, "(2x, a, 6x, a, 8x, a, 6x, a)") &
+         & "iter", "|residual|", "step", "relative residual"
+   end if
+
+end subroutine print_cg_header
+
+
+!> Print the progress of a CG iteration
+subroutine print_cg_iteration(unit, verbosity, iter, res_norm, step, rel_resnorm)
+
+   !> Output unit
+   integer, intent(in) :: unit
+
+   !> Verbosity level
+   integer, intent(in) :: verbosity
+
+   !> Current iteration number
+   integer, intent(in) :: iter
+
+   !> Current residual norm
+   real(wp), intent(in) :: res_norm
+
+   !> Current step length
+   real(wp), intent(in) :: step
+
+   !> Current relative residual norm
+   real(wp), intent(in) :: rel_resnorm
+
+   if (verbosity > 0) then
+      write(unit, "(i6, *(1x, es15.5))") iter, res_norm, step, rel_resnorm
+   end if
+
+end subroutine print_cg_iteration
+
+
+!> Print the CG convergence message
+subroutine print_cg_convergence(unit, verbosity, iter, res_norm)
+
+   !> Output unit
+   integer, intent(in) :: unit
+
+   !> Verbosity level
+   integer, intent(in) :: verbosity
+
+   !> Iteration at which convergence was reached
+   integer, intent(in) :: iter
+
+   !> Converged residual norm
+   real(wp), intent(in) :: res_norm
+
+   if (verbosity > 0) then
+      write(unit, "(a)") ""
+      write(unit, "(a, i0, a, es15.5)") &
+         & "CG converged in ", iter, " iterations with residual norm ", res_norm
+      write(unit, "(a)") ""
+   end if
+
+end subroutine print_cg_convergence
 
 
 end module multicharge_solver_cg

@@ -14,7 +14,7 @@
 ! limitations under the License.
 
 module multicharge_output
-   use mctc_env, only : wp, timer_type, format_time
+   use mctc_env, only : wp
    use mctc_io, only : structure_type
    use mctc_io_constants, only : pi
    use mctc_io_convert, only : autoaa
@@ -23,17 +23,11 @@ module multicharge_output
    implicit none
    private
 
-   public :: write_ascii_model, write_ascii_properties, write_ascii_results
-   public :: json_results
-   public :: print_cg_header, print_cg_convergence, print_cg_iteration, &
-      & print_cg_final, write_direct_solver, print_direct_final
-
+   public :: write_ascii_model, write_ascii_properties, write_ascii_results, json_results
 
 contains
 
-
-!> Write the charge model parameters in tabular form
-subroutine write_ascii_model(unit, mol, model, verbosity, timer)
+subroutine write_ascii_model(unit, mol, model)
 
    !> Formatted unit
    integer, intent(in) :: unit
@@ -43,12 +37,6 @@ subroutine write_ascii_model(unit, mol, model, verbosity, timer)
 
    !> Electronegativity equilibration model
    class(mchrg_model_type), intent(in) :: model
-
-   !> Verbosity level for output
-   integer, intent(in) :: verbosity
-
-   !> Timer for performance measurement
-   real(wp), intent(in) :: timer
 
    integer :: isp
    real(wp), parameter :: sqrt2pi = sqrt(2.0_wp/pi)
@@ -63,11 +51,6 @@ subroutine write_ascii_model(unit, mol, model, verbosity, timer)
          & model%eta(isp) + sqrt2pi/model%rad(isp), model%rad(isp) * autoaa
    end do
    write(unit, '(54("-"),/)')
-
-   if (verbosity > 1) then
-      write(unit, "(a, 1x, a)") "Model setup time :", format_time(timer)
-      write(unit, "(a)") ""
-   end if
 
 end subroutine write_ascii_model
 
@@ -90,28 +73,23 @@ subroutine write_ascii_properties(unit, mol, model, cn, qvec)
 
    integer :: iat, isp
 
-   write(unit, '(54("-"))')
-   write(unit, "(24x,a)") "Results"
-   write(unit, '(54("-"))')
-   write(unit, "(a)") ""
    write(unit, '(a,":")') "Electrostatic properties (in atomic units)"
-   write(unit, '(54("-"))')
-   write(unit, "(a10,1x,a4,5x,*(1x,a10))") "#", "Z", "CN", "q", "chi"
-   write(unit, '(54("-"))')
+   write(unit, '(50("-"))')
+   write(unit, "(a6,1x,a4,5x,*(1x,a10))") "#", "Z", "CN", "q", "chi"
+   write(unit, '(50("-"))')
    do iat = 1, mol%nat
       isp = mol%id(iat)
-      write(unit, "(i10,1x,i4,1x,a4,*(1x,f10.4))") &
+      write(unit, "(i6,1x,i4,1x,a4,*(1x,f10.4))") &
          & iat, mol%num(isp), mol%sym(isp), cn(iat), qvec(iat), &
          & model%chi(isp) - model%kcnchi(isp) * sqrt(cn(iat))
    end do
-   write(unit, '(54("-"))')
-   write(unit, "(a7,26x,f10.4)") "Σ", sum(qvec)
-   write(unit, '(54("-"),/)')
+   write(unit, '(50("-"))')
+   write(unit, "(a7,22x,f10.4)") &
+      & "Σ", sum(qvec)
+   write(unit, '(50("-"),/)')
 
 end subroutine write_ascii_properties
 
-
-!> Write the electrostatic energy, gradient, and charge derivatives
 subroutine write_ascii_results(unit, mol, energy, gradient, sigma, dqdr, dqdL)
 
    !> Unit for output
@@ -142,20 +120,20 @@ subroutine write_ascii_results(unit, mol, energy, gradient, sigma, dqdr, dqdL)
    write(unit, "(a)")
    if (grad) then
       write(unit, '(a,":", t25, es20.13, 1x, a)') &
-         & "Energy gradient norm", norm2(gradient), "Eh/a0"
-      write(unit, '(54("-"))')
-      write(unit, "(a10,1x,a4,5x,*(1x,a10))") "#", "Z", "dE/dx", "dE/dy", "dE/dz"
-      write(unit, '(54("-"))')
+         & "Gradient norm", norm2(gradient), "Eh/a0"
+      write(unit, '(50("-"))')
+      write(unit, "(a6,1x,a4,5x,*(1x,a10))") "#", "Z", "dE/dx", "dE/dy", "dE/dz"
+      write(unit, '(50("-"))')
       do iat = 1, mol%nat
          isp = mol%id(iat)
-         write(unit, "(i10,1x,i4,1x,a4,*(es11.3))") &
+         write(unit, "(i6,1x,i4,1x,a4,*(es11.3))") &
             & iat, mol%num(isp), mol%sym(isp), gradient(:, iat)
       end do
-      write(unit, '(54("-"))')
+      write(unit, '(50("-"))')
       write(unit, "(a)")
 
       write(unit, '(a,":")') &
-         & "Energy virial"
+         & "Virial"
       write(unit, '(50("-"))')
       write(unit, "(a15,1x,*(1x,a10))") "component", "x", "y", "z"
       write(unit, '(50("-"))')
@@ -170,43 +148,41 @@ subroutine write_ascii_results(unit, mol, energy, gradient, sigma, dqdr, dqdL)
    if (qgrad) then
       write(unit, '(a,":", t25, es20.13, 1x, a)') &
          & "Charge gradient norm", norm2(dqdr), "a.u./a0"
-      write(unit, '(72("-"))')
-      write(unit, "(a10,1x,a4,3x,a6,1x,a4,3x,*(1x,a12))") &
+      write(unit, '(68("-"))')
+      write(unit, "(a6,1x,a4,3x,a6,1x,a4,3x,*(1x,a12))") &
          & "#", "Z", "#", "A", "dQ(Z)/dx(A)", "dQ(Z)/dy(A)", "dQ(Z)/dz(A)"
-      write(unit, '(72("-"))')
+      write(unit, '(68("-"))')
       do iat = 1, mol%nat
          isp = mol%id(iat)
          do jat = 1, mol%nat
             jsp = mol%id(jat)
-            write(unit, "(i10,1x,i3,1x,a2,1x,i6,1x,i3,1x,a2,*(2x ,es11.3))") &
+            write(unit, "(i6,1x,i3,1x,a2,1x,i6,1x,i3,1x,a2,*(2x ,es11.3))") &
                & iat, mol%num(isp), mol%sym(isp), jat, mol%num(jsp), mol%sym(jsp), &
                & dqdr(:, jat, iat)
          end do
       end do
-      write(unit, '(72("-"))')
+      write(unit, '(68("-"))')
       write(unit, "(a)")
 
       write(unit, '(a,":")') &
          & "Charge virial"
-      write(unit, '(62("-"))')
-      write(unit, "(a10,1x,a4,3x,a9,1x,*(1x, a10))") &
+      write(unit, '(58("-"))')
+      write(unit, "(a6,1x,a4,3x,a9,1x,*(1x, a10))") &
          & "#", "Z", "component", "x", "y", "z"
-      write(unit, '(62("-"))')
+      write(unit, '(58("-"))')
       do iat = 1, mol%nat
          isp = mol%id(iat)
          do jat = 1, 3
-            write(unit, "(i10,1x,i3,1x,a2, 2x, a4, 5x,*(es11.3))") &
+            write(unit, "(i6,1x,i3,1x,a2, 2x, a4, 5x,*(es11.3))") &
                & iat, mol%num(isp), mol%sym(isp), comp(jat), dqdL(:, jat, iat)
          end do
       end do
-      write(unit, '(62("-"))')
+      write(unit, '(58("-"))')
       write(unit, "(a)")
    end if
 
 end subroutine write_ascii_results
 
-
-!> Write computed properties as a JSON object
 subroutine json_results(unit, indentation, energy, gradient, dqdr, dqdL, &
       & charges, cn)
    integer, intent(in) :: unit
@@ -296,163 +272,6 @@ subroutine write_json_array(unit, array, indent)
    if (allocated(indent)) write(unit, "(/,a)", advance="no") repeat(indent, 1)
    write(unit, '("]")', advance="no")
 end subroutine write_json_array
-
-
-!> Print header for CG solver
-subroutine print_cg_header(unit, verbosity, maxit, tol, timer)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   !> Verbosity level
-   integer, intent(in) :: verbosity
-
-   !> Maximum number of iterations
-   integer, intent(in) :: maxit
-
-   !> Convergence tolerance
-   real(wp), intent(in) :: tol
-
-   !> Timer holding the accumulated initialization time
-   type(timer_type), intent(in), optional :: timer
-
-   if (verbosity > 1) then
-      write(unit, "(a)") "Using Conjugate Gradient Solver"
-      write(unit, "(a)")
-      write(unit, "(a, 1x, i6)") "Max iterations : ", maxit
-      write(unit, "(a, 1x, es10.2)") "Tolerance      : ", tol
-      write(unit, "(a)") "Preconditioner : Jacobi (Diagonal)"
-      write(unit, "(a, 1x, a)") "Initialisation time:", &
-         & format_time(timer%get("initialization"))
-      write(unit, "(a)") ""
-      write(unit, "(2X,A,6X,A,8X,A,6X,A,4X,A)") &
-         & "iter", "|residual|", "step", "relative residual", "Time / s"
-   else if (verbosity == 1) then
-      write(unit, "(a)") "Using Conjugate Gradient Solver"
-      write(unit, "(a)")
-      write(unit, "(a, 1x, i6)") "Max iterations : ", maxit
-      write(unit, "(a, 1x, es10.2)") "Tolerance      : ", tol
-      write(unit, "(a)") "Preconditioner : Jacobi (Diagonal)"
-      write(unit, "(a)") ""
-      write(unit, "(2X,A,6X,A,8X,A,6X,A)") &
-         & "iter", "|residual|", "step", "relative residual"
-   end if
-
-end subroutine print_cg_header
-
-
-!> Print the CG convergence message
-subroutine print_cg_convergence(unit, iter, res_norm, verbosity)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   !> Iteration at which convergence was reached
-   integer, intent(in) :: iter
-
-   !> Converged residual norm
-   real(wp), intent(in) :: res_norm
-
-   !> Verbosity level
-   integer, intent(in) :: verbosity
-
-   if (verbosity > 0) then
-      write(unit, "(a)") ""
-      write(unit, "(a, i0, a, es15.5)") &
-         "CG converged in ", iter, " iterations with residual norm ", res_norm
-      write(unit, "(a)") ""
-   end if
-
-end subroutine print_cg_convergence
-
-
-!> Print the CG iteration progress
-subroutine print_cg_iteration(unit, iter, res_norm, step, rel_resnorm, &
-   & verbosity, timer)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   !> Current iteration number
-   integer, intent(in) :: iter
-
-   !> Current residual norm
-   real(wp), intent(in) :: res_norm
-
-   !> Current step length
-   real(wp), intent(in) :: step
-
-   !> Current relative residual norm
-   real(wp), intent(in) :: rel_resnorm
-
-   !> Verbosity level
-   integer, intent(in) :: verbosity
-
-   !> Timer holding the accumulated iteration time
-   type(timer_type), intent(in), optional :: timer
-
-   if (verbosity == 1) then
-      write(unit, "(i6,*(1x, es15.5))") iter, res_norm, step, rel_resnorm
-   else if (verbosity > 1) then
-      write(unit, "(i6,*(1x, es15.5))") iter, res_norm, step, rel_resnorm, &
-         & timer%get("iteration")
-   end if
-
-end subroutine print_cg_iteration
-
-
-!> Print the final timing summary of the CG solver
-subroutine print_cg_final(unit, timer, verbosity)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   !> Timer holding the accumulated execution time
-   type(timer_type), intent(in) :: timer
-
-   !> Verbosity level
-   integer, intent(in) :: verbosity
-
-   if (verbosity > 1) then
-      write(unit, "(a, 1x, a)") "CG total time : ", &
-         & format_time(timer%get("total"))
-      write(unit, "(a)") ""
-   end if
-
-end subroutine print_cg_final
-
-
-!> Print the direct solver banner
-subroutine write_direct_solver(unit)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   write(unit, "(a)") "Using Direct Solver"
-   write(unit, "(a)")
-
-end subroutine write_direct_solver
-
-
-!> Print the final timing summary of the direct solver
-subroutine print_direct_final(unit, timer, verbosity)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   !> Timer holding the accumulated execution time
-   type(timer_type), intent(in) :: timer
-
-   !> Verbosity level
-   integer, intent(in) :: verbosity
-
-   if (verbosity > 1) then
-      write(unit, "(a, 1x, a)") "Direct solver time : ", &
-         & format_time(timer%get("total"))
-      write(unit, "(a)") ""
-   end if
-
-end subroutine print_direct_final
 
 
 end module multicharge_output

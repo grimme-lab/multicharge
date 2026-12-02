@@ -16,8 +16,7 @@
 program main
    use, intrinsic :: iso_fortran_env, only: output_unit, error_unit, input_unit
    use mctc_cutoff, only: get_lattice_points
-   use mctc_env, only : error_type, fatal_error, get_argument, wp, timer_type, &
-      & format_time
+   use mctc_env, only : error_type, fatal_error, get_argument, wp
    use mctc_io, only: structure_type, read_structure, filetype, get_filetype
    use multicharge, only : mchrg_model_type, mchrg_model, mchrg_cache, &
       & new_eeq2019_model, new_eeqbc2025_model, get_multicharge_version, &
@@ -45,9 +44,6 @@ program main
    real(wp), allocatable :: dqdr(:, :, :), dqdL(:, :, :)
    real(wp), allocatable :: charge
    integer, allocatable :: verbosity
-   type(timer_type) :: timer
-
-   call timer%push("total")
 
    call get_arguments(input, model_id, input_format, egrad, qgrad, charge, &
       & json, solver_input, verbosity, error)
@@ -96,8 +92,6 @@ program main
 
    allocate(cache)
 
-   call timer%push("model_setup")
-
    if (model_id == mchrg_model%eeq2019) then
       call new_eeq2019_model(mol, model, error)
    else if (model_id == mchrg_model%eeqbc2025) then
@@ -116,10 +110,7 @@ program main
       error stop
    end if
 
-   call timer%pop
-
-   call write_ascii_model(output_unit, mol, model, verbosity, &
-      & timer%get("model_setup"))
+   call write_ascii_model(output_unit, mol, model)
 
    allocate(energy(mol%nat), qvec(mol%nat))
    energy(:) = 0.0_wp
@@ -139,17 +130,12 @@ program main
 
    grad = egrad .or. qgrad
 
-   call timer%push("update")
    call model%update(mol, error, cache, trans, grad)
-   call timer%pop
    if (allocated(error)) then
       write(error_unit, "(a)") error%message
       error stop
    end if
-   if (verbosity > 1) then
-      write(output_unit, "(a, 1x, a)") "Get coordination number time : ", &
-         & format_time(timer%get("update"))
-   end if
+
    call model%solve(mol, solver, cache, error, &
       & energy, gradient, sigma, qvec, dqdr, dqdL, &
       & verbosity=verbosity, unit=output_unit)
@@ -161,12 +147,6 @@ program main
 
    call write_ascii_properties(output_unit, mol, model, cache%cn, qvec)
    call write_ascii_results(output_unit, mol, energy, gradient, sigma, dqdr, dqdL)
-
-   call timer%pop
-   if (verbosity > 1) then
-      write(output_unit, "(a, 1x, a)") "Total execution time : ", &
-         & format_time(timer%get("total"))
-   end if
 
    if (json) then
       open(file=json_output, newunit=unit)
@@ -198,8 +178,8 @@ subroutine help(unit)
       "-solver, --solver <type>", &
       & "Provide the partial charge solver: 'cg' or 'direct' (default)", &
       "-it, -maxiter, --maxiter <int>", "Provide the maximal number of CG iterations", &
-      "-tol, -tolerance, --tolerance <real>", &
-      & "Provide the convergence tolerance of the CG solver", &
+      "-acc, --acc <real>", &
+      & "Accuracy of the CG solver (default: 1.0)", &
       "-g, -eg, -grad, --grad, -egrad, --egrad", &
       & "Evaluate molecular energy gradient and virial.", &
       "-qg, -qgrad, --qgrad", "Evaluate molecular charge gradient and virial.", &
@@ -260,7 +240,7 @@ subroutine get_arguments(input, model_id, input_format, egrad, qgrad, charge, &
    integer :: iarg, narg, iostat
    character(len=:), allocatable :: arg, solver_name
    integer, allocatable :: maxiter
-   real(wp), allocatable :: tol
+   real(wp), allocatable :: accuracy
 
    model_id = mchrg_model%eeq2019
    egrad = .false.
@@ -347,14 +327,15 @@ subroutine get_arguments(input, model_id, input_format, egrad, qgrad, charge, &
             call fatal_error(error, "Missing argument for solver")
             exit
          end if
-         if (solver_name == "DIRECT" .or. solver_name == "direct") then
+         select case(solver_name)
+         case("direct", "DIRECT")
             allocate(direct_input :: solver_input)
-         else if (solver_name == "CG" .or. solver_name == "cg") then
+         case("cg", "CG")
             allocate(cg_input :: solver_input)
-         else
+         case default
             call fatal_error(error, "Invalid solver '"//solver_name//"'")
             exit
-         end if
+         end select
       case("-it", "-maxiter", "--maxiter")
          if (.not. allocated(maxiter)) allocate(maxiter)
          iarg = iarg + 1
@@ -368,17 +349,17 @@ subroutine get_arguments(input, model_id, input_format, egrad, qgrad, charge, &
             call fatal_error(error, "Invalid maximal number of iterations")
             exit
          end if
-      case("-tol", "-tolerance", "--tolerance")
-         if (.not. allocated(tol)) allocate(tol)
+      case("-acc", "--acc")
+         if (.not. allocated(accuracy)) allocate(accuracy)
          iarg = iarg + 1
          call get_argument(iarg, arg)
          if (.not. allocated(arg)) then
-            call fatal_error(error, "Missing argument for tolerance")
+            call fatal_error(error, "Missing argument for accuracy")
             exit
          end if
-         read(arg, *, iostat=iostat) tol
-         if (iostat /= 0 .or. .not. tol > 0.0_wp) then
-            call fatal_error(error, "Invalid tolerance")
+         read(arg, *, iostat=iostat) accuracy
+         if (iostat /= 0 .or. .not. accuracy > 0.0_wp) then
+            call fatal_error(error, "Invalid accuracy")
             exit
          end if
       end select
@@ -400,15 +381,15 @@ subroutine get_arguments(input, model_id, input_format, egrad, qgrad, charge, &
       if (allocated(maxiter)) then
          solver_input%cgmiter = maxiter
       end if
-      if (allocated(tol)) then
-         solver_input%cgtol = tol
+      if (allocated(accuracy)) then
+         solver_input%accuracy = accuracy
       end if
       if (allocated(verbosity)) then
          solver_input%verbosity = verbosity
       end if
    type is (direct_input)
-      if (allocated(maxiter) .or. allocated(tol)) then
-         call fatal_error(error, "Maximal number of iterations and tolerance "//&
+      if (allocated(maxiter) .or. allocated(accuracy)) then
+         call fatal_error(error, "Maximal number of iterations and accuracy "//&
             & "can only be used with the cg solver.")
          return
       end if

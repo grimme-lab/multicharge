@@ -31,8 +31,8 @@ Provide the partial charge solver: 'cg' or 'direct' (default)
 *-it, -maxiter, --maxiter* _int_::
 Provide the maximal number of CG iterations
 
-*-tol, -tolerance, --tolerance* _real_::
-Provide the convergence tolerance of the CG solver
+*-acc, --acc* _real_::
+Accuracy of the CG solver (default: 1.0)
 
 *-g, -eg, -grad, --grad, -egrad, --egrad*::
 Evaluate molecular energy gradient and virial

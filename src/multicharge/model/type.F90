@@ -28,9 +28,8 @@ module multicharge_model_type
    use mctc_io, only: structure_type
    use mctc_ncoord, only: ncoord_type
    use multicharge_blas, only: gemv, symv, gemm
-   use multicharge_model_cache, only : mchrg_cache, ensure_shape
+   use multicharge_model_cache, only : mchrg_cache
    use multicharge_model_hessian, only : add_symmetric_product
-   use multicharge_solver_trialprod, only : dense_trialprod
    use multicharge_solver_type, only : mchrg_solver_type
    implicit none
    private
@@ -68,8 +67,6 @@ module multicharge_model_type
       procedure :: local_charge
       !> Update cache
       procedure(update), deferred :: update
-      !> Calculate capacitance matrix
-      procedure(get_capacitance_matrix), deferred :: get_capacitance_matrix
       !> Calculate right-hand side (electronegativity)
       procedure(get_xvec), deferred :: get_xvec
       !> Calculate xvec Gradients
@@ -78,7 +75,6 @@ module multicharge_model_type
       procedure(get_coulomb_matrix), deferred :: get_coulomb_matrix
       !> Calculate Coulomb matrix derivatives
       procedure(get_coulomb_derivs), deferred :: get_coulomb_derivs
-
    end type mchrg_model_type
 
 
@@ -107,25 +103,8 @@ module multicharge_model_type
          logical, intent(in) :: grad
       end subroutine update
 
-      !> Construct a capacitance matrix using cached CN and charge data
-      subroutine get_capacitance_matrix(self, mol, ndim, cache)
-         import :: mchrg_model_type, structure_type, mchrg_cache, wp
-
-         !> Multicharge model type
-         class(mchrg_model_type), intent(in) :: self
-
-         !> Structure type
-         type(structure_type), intent(in) :: mol
-
-         !> System size
-         integer, intent(in) :: ndim
-
-         !> Multicharge cache holding capacitance matrix and derivatives
-         type(mchrg_cache), intent(inout) :: cache
-      end subroutine get_capacitance_matrix
-
       !> Coulomb interaction matrix (A-matrix) construction
-      subroutine get_coulomb_matrix(self, mol, ndim, cache)
+      subroutine get_coulomb_matrix(self, mol, cache, qcons)
          import :: mchrg_model_type, structure_type, mchrg_cache, wp
 
          !> Multicharge model type
@@ -133,16 +112,16 @@ module multicharge_model_type
 
          !> Structure type
          type(structure_type), intent(in) :: mol
-
-         !> System size
-         integer, intent(in) :: ndim
 
          !> Multicharge cache holding the Coulomb matrix
          type(mchrg_cache), intent(inout) :: cache
+
+         !> Include the total charge constraint
+         logical, intent(in) :: qcons
       end subroutine get_coulomb_matrix
 
       !> Coulomb matrix derivatives contracted with charges
-      subroutine get_coulomb_derivs(self, mol, ndim, cache, qvec, dadr, dadL)
+      subroutine get_coulomb_derivs(self, mol, cache, qvec, dadr, dadL)
          import :: mchrg_model_type, structure_type, mchrg_cache, wp
 
          !> Multicharge model type
@@ -150,9 +129,6 @@ module multicharge_model_type
 
          !> Structure type
          type(structure_type), intent(in) :: mol
-
-         !> System size
-         integer, intent(in) :: ndim
 
          !> Multicharge cache with CN, local charges, and capacitance data
          type(mchrg_cache), intent(inout) :: cache
@@ -168,7 +144,7 @@ module multicharge_model_type
       end subroutine get_coulomb_derivs
 
       !> Electronegativity vector construction
-      subroutine get_xvec(self, mol, ndim, cache, xvec)
+      subroutine get_xvec(self, mol, cache, xvec, qcons)
          import :: mchrg_model_type, mchrg_cache, structure_type, wp
 
          !> Multicharge model type
@@ -177,18 +153,18 @@ module multicharge_model_type
          !> Structure type
          type(structure_type), intent(in) :: mol
 
-         !> System size
-         integer, intent(in) :: ndim
-
          !> Multicharge cache with CN, local charges, and capacitance data
          type(mchrg_cache), intent(inout) :: cache
 
          !> Electronegativity vector
          real(wp), intent(out) :: xvec(:)
+
+         !> Include the total charge constraint
+         logical, intent(in) :: qcons
       end subroutine get_xvec
 
       !> Derivatives of electronegativity vector
-      subroutine get_xvec_derivs(self, mol, ndim, cache, dxdr, dxdL)
+      subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
          import :: mchrg_model_type, structure_type, mchrg_cache, wp
 
          !> Multicharge model type
@@ -196,9 +172,6 @@ module multicharge_model_type
 
          !> Structure type
          type(structure_type), intent(in) :: mol
-
-         !> System size
-         integer, intent(in) :: ndim
 
          !> Multicharge cache with CN, local charges, and capacitance data
          type(mchrg_cache), intent(inout) :: cache
@@ -209,70 +182,60 @@ module multicharge_model_type
          !> Electronegativity derivatives w.r.t lattice vectors
          real(wp), intent(out), contiguous :: dxdL(:, :, :)
       end subroutine get_xvec_derivs
-
    end interface
-
-
-   !> Smallest positive working-precision number
-   real(wp), parameter :: eps = tiny(1.0_wp)
 
 contains
 
-!> Top-level solve routine with optional persistent cache
+!> Solve the charge model equations for the system prepared in the cache
 subroutine solve(self, mol, solver, cache, error, &
    & energy, gradient, sigma, qvec, dqdr, dqdL, verbosity, unit)
 
-   !> Electronegativity-equilibration model
+   !> Electronegativity equilibration model
    class(mchrg_model_type), intent(in) :: self
 
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
-   !> The solver instance
+
+   !> Linear system solver
    class(mchrg_solver_type), intent(in) :: solver
-   !> Cache handling
-   type(mchrg_cache), intent(inout), target :: cache
+
+   !> Cache prepared by the model update
+   type(mchrg_cache), intent(inout) :: cache
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
-   !> Optional atomic partial charges result
-   real(wp), intent(out), contiguous, optional :: qvec(:)
+
    !> Optional electrostatic energy result
    real(wp), intent(inout), contiguous, optional :: energy(:)
+
    !> Optional gradient for electrostatic energy
    real(wp), intent(inout), contiguous, optional :: gradient(:, :)
+
    !> Optional stress tensor for electrostatic energy
    real(wp), intent(inout), contiguous, optional :: sigma(:, :)
+
+   !> Optional atomic partial charges result
+   real(wp), intent(out), contiguous, optional :: qvec(:)
+
    !> Optional derivative of the atomic partial charges w.r.t. atomic positions
    real(wp), intent(out), contiguous, optional :: dqdr(:, :, :)
+
    !> Optional derivative of the atomic partial charges w.r.t. lattice vectors
    real(wp), intent(out), contiguous, optional :: dqdL(:, :, :)
 
    !> Optional print verbosity level
    integer, intent(in), optional :: verbosity
 
-   !> Output unit
+   !> Optional output unit
    integer, intent(in), optional :: unit
 
-   integer :: iat, ndim
-
-   real(wp), allocatable :: unitvec(:)
-   real(wp), allocatable :: uvec(:)
-   real(wp), allocatable :: vvec(:)
-   real(wp), allocatable :: prec(:)
-   real(wp) :: uvecsum
-   real(wp) :: vvecsum
+   integer :: iat, ndim, print_level, print_unit
+   logical :: grad, cpq, qcons
    real(wp) :: lambda
-   real(wp), allocatable :: daqxdr(:, :, :)
-   real(wp), allocatable :: daqxdL(:, :, :)
-   real(wp), allocatable :: xvec(:)
-   real(wp), allocatable :: dadr(:, :, :), dadL(:, :, :)
-   real(wp), allocatable :: dxdr(:, :, :), dxdL(:, :, :)
-
-   logical :: grad, cpq
-   logical :: add_lagr
+   real(wp), allocatable :: xvec(:), ones(:), qunit(:), qchi(:)
+   real(wp), allocatable :: dxdr(:, :, :), dxdL(:, :, :), dadr(:, :, :), dadL(:, :, :)
+   real(wp), allocatable :: daqxdr(:, :, :), daqxdL(:, :, :)
    type(timer_type) :: timer
-   type(dense_trialprod) :: tprod
-   integer :: print_unit, verbosity_solve
 
    ! Calculate gradient if the respective arrays are present
    grad = present(gradient) .and. present(sigma)
@@ -285,153 +248,89 @@ subroutine solve(self, mol, solver, cache, error, &
       return
    end if
 
-   if (.not. present(verbosity)) then
-      verbosity_solve = 0
-   else
-      verbosity_solve = verbosity
-   end if
+   print_level = 0
+   if (present(verbosity)) print_level = verbosity
+   print_unit = output_unit
+   if (present(unit)) print_unit = unit
 
-   if (present(unit)) then
-      print_unit = unit
-   else
-      print_unit = output_unit
+   ! Positive-definite solvers skip the charge constraint
+   qcons = .not. solver%need_pos_def
+   if (cpq .and. .not. qcons) then
+      call fatal_error(error, "Charge derivatives require the inverse "//&
+         & "matrix, which is not available with an iterative solver")
+      return
    end if
-
-   ! The CG solver requires a positive-definite system
-   if (solver%need_pos_def) then
-      if (cpq) then
-         call fatal_error(error, "Charge derivatives require the inverse "//&
-            & "matrix, which is not available with an iterative solver")
-         return
-      end if
-      ndim = mol%nat
-      add_lagr = .false.
-   else
-      ndim = mol%nat + 1
-      add_lagr = .true.
-   end if
+   ndim = mol%nat
+   if (qcons) ndim = mol%nat + 1
 
    call timer%push("total")
+
+   ! The size of the linear system depends on the solver
+   if (allocated(cache%amat)) then
+      if (size(cache%amat, 1) /= ndim) deallocate(cache%amat)
+   end if
+   if (.not. allocated(cache%amat)) allocate(cache%amat(ndim, ndim))
+
+   ! Setup the linear system
    call timer%push("setup")
-
-   ! Setup the system matrices and vectors
-   call self%get_capacitance_matrix(mol, ndim, cache)
-   call self%get_coulomb_matrix(mol, ndim, cache)
+   call self%get_coulomb_matrix(mol, cache, qcons)
    allocate(xvec(ndim))
-   call self%get_xvec(mol, ndim, cache, xvec)
-   call ensure_shape(cache%vrhs, mol%nat + 1)
-
-   ! Trial product operator referencing the dense matrix in the cache
-   tprod%cache => cache
-
-   ! pop setup timer
+   call self%get_xvec(mol, cache, xvec, qcons)
    call timer%pop
 
-   ! Print header
-   call print_solve_header(print_unit, verbosity_solve, timer%get("setup"))
-
-   ! The inverse matrix is only retained for the charge derivatives
-   if (.not. cpq .and. allocated(cache%ainv)) deallocate(cache%ainv)
-
-   if (add_lagr) then
+   call timer%push("solve")
+   if (qcons) then
       if (cpq) then
          ! The inverse matrix is needed for the charge derivatives
-         call ensure_shape(cache%ainv, ndim, ndim)
-         call solver%solve(tprod=tprod, xvec=xvec, &
-            & vrhs=cache%vrhs, ainv=cache%ainv, new_unit=print_unit, &
-            & error=error)
+         if (.not. allocated(cache%ainv)) allocate(cache%ainv(ndim, ndim))
+         call solver%solve(cache%amat, xvec, cache%vrhs, error, cache%ainv)
       else
-         call solver%solve(tprod=tprod, xvec=xvec, &
-            & vrhs=cache%vrhs, new_unit=print_unit, error=error)
+         if (allocated(cache%ainv)) deallocate(cache%ainv)
+         call solver%solve(cache%amat, xvec, cache%vrhs, error)
       end if
       if (allocated(error)) return
-
    else
-      allocate(unitvec(mol%nat))
-      allocate(uvec(mol%nat))
-      allocate(vvec(mol%nat))
-      allocate(prec(mol%nat))
+      if (allocated(cache%ainv)) deallocate(cache%ainv)
+      allocate(ones(mol%nat), qunit(mol%nat), qchi(mol%nat))
+      ones(:) = 1.0_wp
 
-      ! Diagonal (Jacobi) preconditioner for the iterative solver
-      do iat = 1, mol%nat
-         prec(iat) = 1.0_wp / (cache%amat(iat, iat) + eps)
-      end do
-
-      ! Initial guess
-      uvec(:) = prec
-      vvec(:) = - xvec(:mol%nat) * prec
-
-      unitvec = 1.0_wp
-
-      call print_constrained_system_message(print_unit, verbosity_solve, "u")
-      ! Constrained response: A*uvec = 1
-      call solver%solve(tprod=tprod, xvec=unitvec, vrhs=uvec, prec=prec, &
-         & new_unit=print_unit, error=error)
+      ! Response to a uniform unit potential: A*qunit = 1
+      call solver%solve(cache%amat, ones, qunit, error)
       if (allocated(error)) return
-      call print_constrained_system_message(print_unit, verbosity_solve, "v")
 
-      ! Unconstrained response: A*vvec = -xvec
-      call solver%solve(tprod=tprod, xvec=-xvec, vrhs=vvec, prec=prec, &
-         & new_unit=print_unit, error=error)
+      ! Response to the electronegativities: A*qchi = x
+      call solver%solve(cache%amat, xvec, qchi, error)
       if (allocated(error)) return
-      uvecsum = sum(uvec)
-      vvecsum = sum(vvec)
-      ! Lagrangian multiplier
-      lambda = - (mol%charge + vvecsum) / (uvecsum + eps)
 
-      ! Projection of uvec on vvec
-      cache%vrhs(:mol%nat) = -vvec - lambda * uvec
+      ! Lagrange multiplier enforcing the total charge
+      lambda = (sum(qchi) - mol%charge) / (sum(qunit) + tiny(1.0_wp))
+      cache%vrhs(:mol%nat) = qchi - lambda * qunit
       cache%vrhs(mol%nat + 1) = lambda
-
    end if
+   call timer%pop
 
    ! Partial charges if present
    if (present(qvec)) then
       qvec(:) = cache%vrhs(:mol%nat)
    end if
 
-   ! Electrostatic energy if present
+   ! Electrostatic energy
    if (present(energy)) then
       call timer%push("energy")
-      call symv(cache%amat, cache%vrhs(:ndim), xvec, &
-         & alpha=0.5_wp, beta=-1.0_wp, uplo="l")
-      if (ndim > mol%nat) then
-         ! Correct xvec to exclude constraint term
-         xvec(:mol%nat) = xvec(:mol%nat) - 0.5_wp * cache%vrhs(mol%nat + 1)
-      end if
+      call symv(cache%amat, cache%vrhs, xvec, alpha=0.5_wp, beta=-1.0_wp, &
+         & uplo="l", n=mol%nat)
       energy(:) = energy(:) + cache%vrhs(:mol%nat) * xvec(:mol%nat)
       call timer%pop
-      call print_energy_time(print_unit, verbosity_solve, timer%get("energy"))
    end if
 
    ! Allocate and get amat and xvec derivatives
    if (grad .or. cpq) then
-      call timer%push("setup_gradient")
-      call timer%push("dxdr_setup")
+      call timer%push("derivatives")
       allocate(dxdr(3, mol%nat, ndim), dxdL(3, 3, ndim))
-      call self%get_xvec_derivs(mol, ndim, cache, dxdr, dxdL)
-      call timer%pop
-      if (verbosity_solve > 1) then
-         write(print_unit, "(a, 1x, a)") &
-            & "Electronegativity derivatives setup time : ", &
-            & format_time(timer%get("dxdr_setup"))
-         write(print_unit, "(a)") ""
-      end if
-      call timer%push("dadr_setup")
+      call self%get_xvec_derivs(mol, cache, dxdr, dxdL)
       allocate(dadr(3, mol%nat, ndim), dadL(3, 3, ndim))
-      call self%get_coulomb_derivs(mol, ndim, cache, cache%vrhs(:ndim), dadr, dadL)
+      call self%get_coulomb_derivs(mol, cache, cache%vrhs, dadr, dadL)
       call timer%pop
-      if (verbosity_solve > 1) then
-         write(print_unit, "(a, 1x, a)") &
-            & "Coulomb matrix derivatives setup time : ", &
-            & format_time(timer%get("dadr_setup"))
-         write(print_unit, "(a)") ""
-      end if
-
-      ! pop gradient setup
-      call timer%pop
-      call print_gradient_header(print_unit, verbosity_solve, &
-         & timer%get("setup_gradient"))
    end if
 
    ! Calculate gradients if requested
@@ -446,32 +345,24 @@ subroutine solve(self, mol, solver, cache, error, &
          & beta=1.0_wp, alpha=0.5_wp)
       call gemv(dxdL(:, :, :mol%nat), cache%vrhs(:mol%nat), sigma, &
          & beta=1.0_wp, alpha=-1.0_wp)
-      ! pop gradient timer
       call timer%pop
-      call print_gradient_time(print_unit, verbosity_solve, &
-         & timer%get("gradient"))
    end if
 
    ! Calculate charge derivatives if requested
    if (cpq) then
-      allocate(daqxdr(3, mol%nat, ndim), source=0.0_wp)
-      allocate(daqxdL(3, 3, ndim), source=0.0_wp)
-
-      call timer%push("cpq")
+      call timer%push("charge derivatives")
+      allocate(daqxdr(3, mol%nat, ndim), daqxdL(3, 3, ndim), source=0.0_wp)
       do iat = 1, mol%nat
          daqxdr(:, :, iat) = dxdr(:, :, iat) - dadr(:, :, iat)
          daqxdL(:, :, iat) = dxdL(:, :, iat) - dadL(:, :, iat)
       end do
       call gemm(daqxdr, cache%ainv(:, :mol%nat), dqdr, alpha=1.0_wp)
       call gemm(daqxdL, cache%ainv(:, :mol%nat), dqdL, alpha=1.0_wp)
-      ! pop cpq timer
       call timer%pop
-      call print_gradient_time(print_unit, verbosity_solve, timer%get("cpq"))
    end if
 
-   ! pop total solve timer
    call timer%pop
-   call print_total_time(print_unit, verbosity_solve, timer%get("total"))
+   if (print_level > 1) call write_timings(print_unit, timer)
 
 end subroutine solve
 
@@ -516,7 +407,7 @@ subroutine add_charge_hessian(self, mol, error, weights, hessian, cache)
 
    ! Reuse the first derivative action with the adjoint in place of the charges
    allocate(dadr(3, nat, nat + 1), dadL(3, 3, nat + 1))
-   call self%get_coulomb_derivs(mol, nat + 1, cache, adj, dadr, dadL)
+   call self%get_coulomb_derivs(mol, cache, adj, dadr, dadL)
    call add_symmetric_product(reshape(dadr(:, :, :nat), [3 * nat, nat]), &
       & reshape(cache%dqdr, [3 * nat, nat]), hessian, alpha=-1.0_wp)
 end subroutine add_charge_hessian
@@ -568,134 +459,31 @@ subroutine local_charge(self, mol, trans, qloc, dqlocdr, dqlocdL)
 end subroutine local_charge
 
 
-!> Print header for charge equilibration solver
-subroutine print_solve_header(unit, verbosity, timer)
+!> Write the timings of the charge model solve
+subroutine write_timings(unit, timer)
 
    !> Output unit
    integer, intent(in) :: unit
 
-   !> Verbosity level
-   integer, intent(in) :: verbosity
+   !> Timer holding the accumulated times of all steps
+   type(timer_type), intent(in) :: timer
 
-   !> Elapsed setup time
-   real(wp), intent(in) :: timer
+   character(len=*), parameter :: labels(*) = [character(len=20) :: &
+      & "setup", "solve", "energy", "derivatives", "gradient", "charge derivatives"]
+   integer :: it
+   real(wp) :: ttime, stime
 
-   if (verbosity > 0) then
-      write(unit, '(54("-"))')
-      write(unit, "(13x, a)") "Charge equilibration solver"
-      write(unit, '(54("-"))')
-      write(unit, "(a)") ""
-      if (verbosity > 1) then
-         write(unit, "(a, 1x, a)") "Setup time : ", format_time(timer)
-         write(unit, "(a)") ""
-      end if
-   end if
-end subroutine print_solve_header
+   ttime = timer%get("total")
+   write(unit, "(a)") "Timings"
+   write(unit, "(1x, a, a)") "total:                ", format_time(ttime)
+   do it = 1, size(labels)
+      stime = timer%get(trim(labels(it)))
+      if (stime <= epsilon(0.0_wp)) cycle
+      write(unit, "(1x, '- ', a, a, ' (', i3, '%)')") labels(it), format_time(stime), &
+         & int(stime / ttime * 100)
+   end do
+   write(unit, "(a)")
 
-
-!> Print header for gradient calculations
-subroutine print_gradient_header(unit, verbosity, timer)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   !> Verbosity level
-   integer, intent(in) :: verbosity
-
-   !> Elapsed gradient setup time
-   real(wp), intent(in) :: timer
-
-   if (verbosity > 0) then
-      write(unit, '(54("-"))')
-      write(unit, "(17x, a)") "Gradient Calculations"
-      write(unit, '(54("-"))')
-      write(unit, "(a)") ""
-      if (verbosity > 1) then
-         write(unit, "(a, 1x, a)") "Gradient setup time : ", format_time(timer)
-         write(unit, "(a)") ""
-      end if
-   end if
-end subroutine print_gradient_header
-
-
-!> Print message for constrained system solves
-subroutine print_constrained_system_message(unit, verbosity, vector)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   !> Verbosity level
-   integer, intent(in) :: verbosity
-
-   !> Constrained-system identifier
-   character, intent(in) :: vector
-
-   if (verbosity > 0) then
-      if (vector == "u") then
-         write(unit, "(a)") "Solving constrained system: J*u = 1"
-      else if (vector == "v") then
-         write(unit, "(a)") "Solving unconstrained system: J*v = chi"
-      end if
-      write(unit, "(a)") ""
-   end if
-end subroutine print_constrained_system_message
-
-
-!> Print gradient calculation time
-subroutine print_gradient_time(unit, verbosity, timer)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   !> Verbosity level
-   integer, intent(in) :: verbosity
-
-   !> Elapsed gradient calculation time
-   real(wp), intent(in) :: timer
-
-   if (verbosity > 1) then
-      write(unit, "(a, 1x, a)") &
-         & "Gradient calculation time : ", format_time(timer)
-      write(unit, "(a)") ""
-   end if
-end subroutine print_gradient_time
-
-
-!> Print energy calculation time
-subroutine print_energy_time(unit, verbosity, timer)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   !> Verbosity level
-   integer, intent(in) :: verbosity
-
-   !> Elapsed energy calculation time
-   real(wp), intent(in) :: timer
-
-   if (verbosity > 1) then
-      write(unit, "(a, 1x, a)") "Energy calculation time : ", format_time(timer)
-      write(unit, "(a)") ""
-   end if
-end subroutine print_energy_time
-
-
-!> Print total solve time
-subroutine print_total_time(unit, verbosity, timer)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   !> Verbosity level
-   integer, intent(in) :: verbosity
-
-   !> Elapsed total solve time
-   real(wp), intent(in) :: timer
-
-   if (verbosity > 1) then
-      write(unit, "(a, 1x, a)") "Total solve time : ", format_time(timer)
-      write(unit, "(a)") ""
-   end if
-end subroutine print_total_time
+end subroutine write_timings
 
 end module multicharge_model_type

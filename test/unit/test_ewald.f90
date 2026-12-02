@@ -352,8 +352,8 @@ subroutine check_alpha_invariance(error, mol, label)
    class(mchrg_model_type), allocatable :: model
    type(mchrg_cache) :: cache
    real(wp) :: amat_ref(4, 4), amat_cur(4, 4)
-   real(wp) :: dadr_ref(3, 3, 4), dadL_ref(3, 3, 4), atrace_ref(3, 3)
-   real(wp) :: dadr_cur(3, 3, 4), dadL_cur(3, 3, 4), atrace_cur(3, 3)
+   real(wp) :: dadr_ref(3, 3, 4), dadL_ref(3, 3, 4)
+   real(wp) :: dadr_cur(3, 3, 4), dadL_cur(3, 3, 4)
    real(wp) :: hess_ref(9, 9), hess_cur(9, 9)
    real(wp) :: gam_min, rmax, vec(3), bg_shift
    integer :: ia, iat, jat, img, nat
@@ -392,7 +392,7 @@ subroutine check_alpha_invariance(error, mol, label)
       end associate
 
       call eval_ewald_terms(model, mol, cache, qvec, adj, amat_cur, dadr_cur, &
-         & dadL_cur, atrace_cur, hess_cur, error)
+         & dadL_cur, hess_cur, error)
       if (allocated(error)) return
 
       ! 3D Ewald omits the uniform -pi/(alpha^2*V) neutralizing background shift
@@ -402,12 +402,10 @@ subroutine check_alpha_invariance(error, mol, label)
          amat_ref = amat_cur
          dadr_ref = dadr_cur
          dadL_ref = dadL_cur
-         atrace_ref = atrace_cur
          hess_ref = hess_cur
       else if (maxval(abs(amat_cur - amat_ref)) > 1.0e-11_wp &
          & .or. maxval(abs(dadr_cur - dadr_ref)) > 1.0e-11_wp &
          & .or. maxval(abs(dadL_cur - dadL_ref)) > 1.0e-11_wp &
-         & .or. maxval(abs(atrace_cur - atrace_ref)) > 1.0e-11_wp &
          & .or. maxval(abs(hess_cur - hess_ref)) > 1.0e-10_wp) then
          call test_failed(error, label // " Ewald sum is not invariant to alpha")
          return
@@ -491,8 +489,8 @@ subroutine check_enlarged_cutoff(error, mol, qvec, adj, label)
    real(wp), allocatable :: all_g(:, :)
    logical, allocatable :: keep(:)
    real(wp), allocatable :: amat_def(:, :), amat_big(:, :)
-   real(wp), allocatable :: dadr_def(:, :, :), dadL_def(:, :, :), atrace_def(:, :), hess_def(:, :)
-   real(wp), allocatable :: dadr_big(:, :, :), dadL_big(:, :, :), atrace_big(:, :), hess_big(:, :)
+   real(wp), allocatable :: dadr_def(:, :, :), dadL_def(:, :, :), hess_def(:, :)
+   real(wp), allocatable :: dadr_big(:, :, :), dadL_big(:, :, :), hess_big(:, :)
    real(wp) :: lat_act(3, 3), ginv(3, 3), rec_lat(3, 3), rcut_big, gcut_big, g(3)
    integer :: nat, ndir_def, nrec_def, ndir_big, nrec_big, itr
 
@@ -500,14 +498,13 @@ subroutine check_enlarged_cutoff(error, mol, qvec, adj, label)
    allocate(amat_def(nat + 1, nat + 1), amat_big(nat + 1, nat + 1), &
       & dadr_def(3, nat, nat + 1), dadr_big(3, nat, nat + 1), &
       & dadL_def(3, 3, nat + 1), dadL_big(3, 3, nat + 1), &
-      & atrace_def(3, nat), atrace_big(3, nat), &
       & hess_def(3 * nat, 3 * nat), hess_big(3 * nat, 3 * nat))
 
    call prepare_ewald_cache(mol, model, cache, qvec, error)
    if (allocated(error)) return
 
    call eval_ewald_terms(model, mol, cache, qvec, adj, amat_def, dadr_def, &
-      & dadL_def, atrace_def, hess_def, error)
+      & dadL_def, hess_def, error)
    if (allocated(error)) return
 
    associate (raw => cache)
@@ -544,12 +541,11 @@ subroutine check_enlarged_cutoff(error, mol, qvec, adj, label)
    end if
 
    call eval_ewald_terms(model, mol, cache, qvec, adj, amat_big, dadr_big, &
-      & dadL_big, atrace_big, hess_big, error)
+      & dadL_big, hess_big, error)
    if (allocated(error)) return
 
    if (maxval(abs(amat_def(:nat, :nat) - amat_big(:nat, :nat))) > 1.0e-13_wp &
       & .or. maxval(abs(dadr_def - dadr_big)) > 1.0e-13_wp &
-      & .or. maxval(abs(atrace_def - atrace_big)) > 1.0e-13_wp &
       & .or. maxval(abs(dadL_def - dadL_big)) > 1.0e-12_wp &
       & .or. maxval(abs(hess_def - hess_big)) > 1.0e-12_wp) then
       call test_failed(error, label // ": potential-based Ewald cutoff is not converged")
@@ -764,7 +760,7 @@ end subroutine prepare_ewald_cache
 
 !> Evaluate Coulomb matrix, first derivatives, and model Hessian from a prepared cache
 subroutine eval_ewald_terms(model, mol, cache, qvec, adj, amat, dadr, dadL, &
-   & atrace, hess, error)
+   & hess, error)
 
    !> Electronegativity equilibration model
    class(mchrg_model_type), intent(in) :: model
@@ -790,23 +786,16 @@ subroutine eval_ewald_terms(model, mol, cache, qvec, adj, amat, dadr, dadL, &
    !> Strain derivative of A*q (3, 3, nat + 1)
    real(wp), intent(out) :: dadL(:, :, :)
 
-   !> Diagonal trace term of Cartesian derivative (3, nat)
-   real(wp), intent(out) :: atrace(:, :)
-
    !> Adjoint-weighted model Hessian (3*nat, 3*nat)
    real(wp), intent(out) :: hess(:, :)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   integer :: ndim
-
-   ndim = mol%nat + 1
-   call model%get_coulomb_matrix(mol, ndim, cache)
+   if (.not. allocated(cache%amat)) allocate(cache%amat(mol%nat + 1, mol%nat + 1))
+   call model%get_coulomb_matrix(mol, cache, .true.)
    amat = cache%amat
-   ! The trace term is folded into the diagonal blocks of dadr
-   call model%get_coulomb_derivs(mol, ndim, cache, qvec, dadr, dadL)
-   atrace = 0.0_wp
+   call model%get_coulomb_derivs(mol, cache, qvec, dadr, dadL)
    hess = 0.0_wp
    call model%add_model_hessian(mol, error, cache, adj, hess)
 

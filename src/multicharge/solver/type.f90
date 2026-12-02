@@ -19,7 +19,6 @@
 !> Base types for the linear system solvers
 module multicharge_solver_type
    use mctc_env, only : error_type, wp
-   use multicharge_solver_trialprod, only : trialprod
    implicit none
    private
 
@@ -28,46 +27,36 @@ module multicharge_solver_type
 
    !> Abstract base type for multicharge solvers
    type, abstract :: mchrg_solver_type
-
       !> Whether the solver requires a positive-definite matrix
       logical :: need_pos_def = .false.
    contains
-
       !> Solve the linear system
       procedure(solve), deferred :: solve
-
    end type mchrg_solver_type
 
 
    abstract interface
       !> Solve the linear system of equations
-      subroutine solve(self, tprod, xvec, vrhs, prec, ainv, new_unit, error)
-         import :: mchrg_solver_type, trialprod, error_type, wp
+      subroutine solve(self, amat, xvec, vrhs, error, ainv)
+         import :: mchrg_solver_type, error_type, wp
 
          !> Solver instance
          class(mchrg_solver_type), intent(in) :: self
 
-         !> Trial product operator representing the linear system matrix
-         class(trialprod), intent(inout) :: tprod
+         !> Coefficient matrix of the linear system
+         real(wp), intent(in) :: amat(:, :)
 
          !> Right-hand side vector
          real(wp), intent(in) :: xvec(:)
 
-         !> On input: initial guess; on output: solution
-         real(wp), intent(inout), contiguous :: vrhs(:)
-
-         !> Precomputed preconditioner, required by iterative solvers
-         real(wp), intent(in), optional :: prec(:)
-
-         !> Inverse matrix, requested by passing the argument
-         real(wp), intent(out), optional :: ainv(:, :)
-
-         !> Output unit
-         integer, intent(in), optional :: new_unit
+         !> Solution vector
+         real(wp), intent(out), contiguous :: vrhs(:)
 
          !> Error handling
          type(error_type), allocatable, intent(out) :: error
 
+         !> Inverse matrix
+         real(wp), intent(out), optional :: ainv(:, :)
       end subroutine solve
    end interface
 

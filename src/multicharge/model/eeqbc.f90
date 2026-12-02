@@ -29,7 +29,7 @@ module multicharge_model_eeqbc
    use mctc_ncoord, only: new_ncoord, cn_count
    use mctc_wignerseitz, only: wignerseitz_cell, new_wignerseitz_cell
    use multicharge_blas, only: gemv, gemm
-   use multicharge_model_cache, only: mchrg_cache, ensure_shape
+   use multicharge_model_cache, only: mchrg_cache
    use multicharge_model_hessian, only: coulomb_kernel, add_pair_hessian, add_chain_hessian
    use multicharge_model_type, only: mchrg_model_type
    implicit none
@@ -51,8 +51,6 @@ module multicharge_model_eeqbc
    contains
       !> Update and allocate cache
       procedure :: update
-      !> Calculate capacitance matrix
-      procedure :: get_capacitance_matrix
       !> Calculate Coulomb matrix
       procedure :: get_coulomb_matrix
       !> Calculate derivatives of Coulomb matrix
@@ -187,23 +185,34 @@ subroutine update(self, mol, error, cache, trans, grad)
    logical, intent(in) :: grad
 
    ! Allocate CN and local charge arrays in cache
-   call ensure_shape(cache%cn, mol%nat)
-   call ensure_shape(cache%qloc, mol%nat)
+   if (.not. allocated(cache%cn)) allocate(cache%cn(mol%nat))
+   if (.not. allocated(cache%qloc)) allocate(cache%qloc(mol%nat))
+   if (.not. allocated(cache%vrhs)) allocate(cache%vrhs(mol%nat + 1))
 
    cache%grad = grad
 
    ! Refer CN and local charge arrays in cache
    if (grad) then
-      call ensure_shape(cache%dcndr, 3, mol%nat, mol%nat)
-      call ensure_shape(cache%dcndL, 3, 3, mol%nat)
-      call ensure_shape(cache%dqlocdr, 3, mol%nat, mol%nat)
-      call ensure_shape(cache%dqlocdL, 3, 3, mol%nat)
+      if (.not. allocated(cache%dcndr)) allocate(cache%dcndr(3, mol%nat, mol%nat))
+      if (.not. allocated(cache%dcndL)) allocate(cache%dcndL(3, 3, mol%nat))
+      if (.not. allocated(cache%dqlocdr)) allocate(cache%dqlocdr(3, mol%nat, mol%nat))
+      if (.not. allocated(cache%dqlocdL)) allocate(cache%dqlocdL(3, 3, mol%nat))
       call self%ncoord%get_coordination_number(mol, trans, cache%cn, &
          & cache%dcndr, cache%dcndL)
       call self%local_charge(mol, trans, cache%qloc, cache%dqlocdr, cache%dqlocdL)
    else
       call self%ncoord%get_coordination_number(mol, trans, cache%cn)
       call self%local_charge(mol, trans, cache%qloc)
+   end if
+
+   ! Allocate electronegativity vector
+   if (.not. allocated(cache%xtmp)) then
+      allocate(cache%xtmp(mol%nat))
+   end if
+
+   ! Allocate cmat (leave uninitialized for first-touch locality)
+   if (.not. allocated(cache%cmat)) then
+      allocate(cache%cmat(mol%nat, mol%nat))
    end if
 
    ! Keep the lattice points of the coordination number for the capacitance terms
@@ -213,60 +222,44 @@ subroutine update(self, mol, error, cache, trans, grad)
       ! Set up the Wigner-Seitz cell
       call new_wignerseitz_cell(cache%wsc, mol, error)
       if (allocated(error)) return
-   end if
-
-end subroutine update
-
-
-!> Compute the capacitance matrix (and its derivatives if needed).
-subroutine get_capacitance_matrix(self, mol, ndim, cache)
-
-   !> EEQBC model type
-   class(eeqbc_model), intent(in) :: self
-
-   !> Structure type
-   type(structure_type), intent(in) :: mol
-
-   !> System size
-   integer, intent(in) :: ndim
-
-   !> Multicharge cache
-   type(mchrg_cache), intent(inout) :: cache
-
-   call ensure_shape(cache%cmat, ndim, ndim)
-
-   if (cache%grad) then
-      call ensure_shape(cache%dcdr, 3, mol%nat, ndim)
-      call ensure_shape(cache%dcdL, 3, 3, ndim)
-   end if
-
-   if (any(mol%periodic)) then
-      ! Sum over all Wigner-Seitz images
-      call get_cmat_3d(self, mol, cache%wsc, cache%dtrans, cache%cmat)
-      if (cache%grad) then
+      if (grad) then
+         ! Leave dcdr uninitialized for first-touch locality
+         if (.not. allocated(cache%dcdr)) then
+            allocate(cache%dcdr(3, mol%nat, mol%nat))
+         end if
+         if (.not. allocated(cache%dcdL)) then
+            allocate(cache%dcdL(3, 3, mol%nat))
+         end if
          call get_dcmat_3d(self, mol, cache%wsc, cache%dtrans, cache%dcdr, cache%dcdL)
       end if
    else
       call get_cmat_0d(self, mol, cache%cmat)
-      if (cache%grad) then
+
+      ! Capacitance matrix gradients
+      if (grad) then
+         ! Leave dcdr uninitialized for first-touch locality
+         if (.not. allocated(cache%dcdr)) then
+            allocate(cache%dcdr(3, mol%nat, mol%nat))
+         end if
+         if (.not. allocated(cache%dcdL)) then
+            allocate(cache%dcdL(3, 3, mol%nat))
+         end if
          call get_dcmat_0d(self, mol, cache%dcdr, cache%dcdL)
       end if
    end if
 
-end subroutine get_capacitance_matrix
+end subroutine update
 
-subroutine get_xvec(self, mol, ndim, cache, xvec)
+subroutine get_xvec(self, mol, cache, xvec, qcons)
    class(eeqbc_model), intent(in) :: self
    type(structure_type), intent(in) :: mol
-   integer, intent(in) :: ndim
    type(mchrg_cache), intent(inout) :: cache
    real(wp), intent(out) :: xvec(:)
+   logical, intent(in) :: qcons
 
    integer :: iat, izp, img
    real(wp) :: ctmp, csum, vec(3), rvdw, capi, wsw
 
-
-   call ensure_shape(cache%xtmp, ndim)
 
    xvec(:) = 0.0_wp
    !$omp parallel do default(none) schedule(runtime) &
@@ -277,9 +270,9 @@ subroutine get_xvec(self, mol, ndim, cache, xvec)
          & + self%kqchi(izp) * cache%qloc(iat)
    end do
    !$omp end parallel do
-   if (ndim == mol%nat + 1) cache%xtmp(mol%nat + 1) = mol%charge
 
-   call gemv(cache%cmat, cache%xtmp, xvec)
+   call gemv(cache%cmat, cache%xtmp, xvec(:mol%nat))
+   if (qcons) xvec(mol%nat + 1) = mol%charge
 
    if (any(mol%periodic)) then
       !$omp parallel do default(none) schedule(runtime) &
@@ -304,10 +297,9 @@ subroutine get_xvec(self, mol, ndim, cache, xvec)
    end if
 end subroutine get_xvec
 
-subroutine get_xvec_derivs(self, mol, ndim, cache, dxdr, dxdL)
+subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
    class(eeqbc_model), intent(in) :: self
    type(structure_type), intent(in) :: mol
-   integer, intent(in) :: ndim
    type(mchrg_cache), intent(inout) :: cache
    real(wp), intent(out), contiguous :: dxdr(:, :, :)
    real(wp), intent(out), contiguous :: dxdL(:, :, :)
@@ -321,7 +313,7 @@ subroutine get_xvec_derivs(self, mol, ndim, cache, dxdr, dxdL)
 
    ! Leave uninitialized to preserve first-touch page locality;
    ! slices 1:mol%nat are fully assigned in the parallel loop.
-   allocate(dtmpdr(3, mol%nat, ndim), dtmpdL(3, 3, ndim))
+   allocate(dtmpdr(3, mol%nat, mol%nat), dtmpdL(3, 3, mol%nat))
 
    !$omp parallel do default(none) schedule(runtime) &
    !$omp& shared(mol, self, cache, dxdr, dxdL, dtmpdr, dtmpdL) &
@@ -341,11 +333,10 @@ subroutine get_xvec_derivs(self, mol, ndim, cache, dxdr, dxdL)
    end do
    !$omp end parallel do
 
-   if (ndim > mol%nat) then
+   ! The charge constraint is geometry independent
+   if (size(dxdr, 3) > mol%nat) then
       dxdr(:, :, mol%nat + 1) = 0.0_wp
       dxdL(:, :, mol%nat + 1) = 0.0_wp
-      dtmpdr(:, :, mol%nat + 1) = 0.0_wp
-      dtmpdL(:, :, mol%nat + 1) = 0.0_wp
    end if
 
    call gemm(dtmpdr, cache%cmat, dxdr(:, :, :mol%nat))
@@ -578,18 +569,23 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    call add_chain_hessian(cache%dqlocdr, mixed_loc, hessian)
 end subroutine add_model_hessian
 
-subroutine get_coulomb_matrix(self, mol, ndim, cache)
+subroutine get_coulomb_matrix(self, mol, cache, qcons)
    class(eeqbc_model), intent(in) :: self
    type(structure_type), intent(in) :: mol
-   integer, intent(in) :: ndim
    type(mchrg_cache), intent(inout) :: cache
-
-   call ensure_shape(cache%amat, ndim, ndim)
+   logical, intent(in) :: qcons
 
    if (any(mol%periodic)) then
       call get_amat_3d(self, mol, cache%wsc, cache%dtrans, cache%cn, cache%qloc, cache%cmat, cache%amat)
    else
       call get_amat_0d(self, mol, cache%cn, cache%qloc, cache%cmat, cache%amat)
+   end if
+
+   if (qcons) then
+      ! Border the matrix with the total charge constraint
+      cache%amat(mol%nat + 1, 1:mol%nat + 1) = 1.0_wp
+      cache%amat(1:mol%nat + 1, mol%nat + 1) = 1.0_wp
+      cache%amat(mol%nat + 1, mol%nat + 1) = 0.0_wp
    end if
 end subroutine get_coulomb_matrix
 
@@ -631,12 +627,6 @@ subroutine get_amat_0d(self, mol, cn, qloc, cmat, amat)
       amat(iat, iat) = tmp * cmat(iat, iat) + 1.0_wp
    end do
    !$omp end parallel do
-
-   if (size(amat, 1) == mol%nat + 1) then
-      amat(mol%nat + 1, 1:mol%nat + 1) = 1.0_wp
-      amat(1:mol%nat + 1, mol%nat + 1) = 1.0_wp
-      amat(mol%nat + 1, mol%nat + 1) = 0.0_wp
-   end if
 
 end subroutine get_amat_0d
 
@@ -702,12 +692,6 @@ subroutine get_amat_3d(self, mol, wsc, dtrans, cn, qloc, cmat, amat)
    end do
    !$omp end parallel do
 
-   if (size(amat, 1) == mol%nat + 1) then
-      amat(mol%nat + 1, 1:mol%nat + 1) = 1.0_wp
-      amat(1:mol%nat + 1, mol%nat + 1) = 1.0_wp
-      amat(mol%nat + 1, mol%nat + 1) = 0.0_wp
-   end if
-
 end subroutine get_amat_3d
 
 subroutine get_amat_dir_3d(rij, gam, trans, kbc, rvdw, capi, capj, amat)
@@ -736,37 +720,28 @@ subroutine get_amat_dir_3d(rij, gam, trans, kbc, rvdw, capi, capj, amat)
 
 end subroutine get_amat_dir_3d
 
-subroutine get_coulomb_derivs(self, mol, ndim, cache, qvec, dadr, dadL)
+subroutine get_coulomb_derivs(self, mol, cache, qvec, dadr, dadL)
    class(eeqbc_model), intent(in) :: self
    type(structure_type), intent(in) :: mol
-   integer, intent(in) :: ndim
    type(mchrg_cache), intent(inout) :: cache
    real(wp), intent(in) :: qvec(:)
    real(wp), intent(out), contiguous :: dadr(:, :, :)
    real(wp), intent(out), contiguous :: dadL(:, :, :)
 
-   integer :: iat
-   real(wp), allocatable :: atrace(:, :)
-
-   allocate(atrace(3, mol%nat))
-
    if (any(mol%periodic)) then
       call get_damat_3d(self, mol, cache%wsc, cache%dtrans, cache%cn, &
          & cache%qloc, qvec, cache%dcndr, cache%dcndL, cache%dqlocdr, &
-         & cache%dqlocdL, cache%cmat, cache%dcdr, cache%dcdL, dadr, dadL, atrace)
+         & cache%dqlocdL, cache%cmat, cache%dcdr, cache%dcdL, dadr, dadL)
 
    else
       call get_damat_0d(self, mol, cache%cn, &
          & cache%qloc, qvec, cache%dcndr, cache%dcndL, cache%dqlocdr, &
-         & cache%dqlocdL, cache%cmat, cache%dcdr, cache%dcdL, dadr, dadL, atrace)
+         & cache%dqlocdL, cache%cmat, cache%dcdr, cache%dcdL, dadr, dadL)
    end if
-   do iat = 1, mol%nat
-      dadr(:, iat, iat) = atrace(:, iat) + dadr(:, iat, iat)
-   end do
 end subroutine get_coulomb_derivs
 
 subroutine get_damat_0d(self, mol, cn, qloc, qvec, dcndr, dcndL, &
-      & dqlocdr, dqlocdL, cmat, dcdr, dcdL, dadr, dadL, atrace)
+      & dqlocdr, dqlocdL, cmat, dcdr, dcdL, dadr, dadL)
    class(eeqbc_model), intent(in) :: self
    type(structure_type), intent(in) :: mol
    real(wp), intent(in) :: cn(:)
@@ -781,7 +756,6 @@ subroutine get_damat_0d(self, mol, cn, qloc, qvec, dcndr, dcndL, &
    real(wp), intent(in) :: dcdL(:, :, :)
    real(wp), intent(out) :: dadr(:, :, :)
    real(wp), intent(out) :: dadL(:, :, :)
-   real(wp), intent(out) :: atrace(:, :)
 
    integer :: iat, jat, izp, jzp
    real(wp) :: vec(3), r2, gam, arg, dtmp, norm_cn
@@ -789,22 +763,19 @@ subroutine get_damat_0d(self, mol, cn, qloc, qvec, dcndr, dcndL, &
    real(wp), allocatable :: dgamdr(:, :)
 
    ! Thread-private arrays for reduction
-   real(wp), allocatable :: atrace_local(:, :)
    real(wp), allocatable :: dadr_local(:, :, :), dadL_local(:, :, :)
 
    allocate(dgamdr(3, mol%nat))
 
-   atrace(:, :) = 0.0_wp
    dadr(:, :, :) = 0.0_wp
    dadL(:, :, :) = 0.0_wp
 
    !$omp parallel default(none) &
-   !$omp shared(atrace, dadr, dadL, mol, self, cn, qloc, qvec) &
+   !$omp shared(dadr, dadL, mol, self, cn, qloc, qvec) &
    !$omp shared(cmat, dcdr, dcdL, dcndr, dcndL, dqlocdr, dqlocdL) &
    !$omp private(iat, izp, jat, jzp, gam, vec, r2, dtmp, norm_cn, arg) &
    !$omp private(radi, radj, dradi, dradj, dgamdr, dgamdL, dG, dS) &
-   !$omp private(atrace_local, dadr_local, dadL_local)
-   allocate(atrace_local, source=atrace)
+   !$omp private(dadr_local, dadL_local)
    allocate(dadr_local, source=dadr)
    allocate(dadL_local, source=dadL)
    !$omp do schedule(guided)
@@ -836,8 +807,8 @@ subroutine get_damat_0d(self, mol, cn, qloc, qvec, dcndr, dcndL, &
             & - erf(sqrt(arg)) / (r2 * sqrt(r2))
          dG(:) = dtmp * vec
          dS(:, :) = spread(dG, 1, 3) * spread(vec, 2, 3)
-         atrace_local(:, iat) = -dG * qvec(jat) * cmat(jat, iat) + atrace_local(:, iat)
-         atrace_local(:, jat) = +dG * qvec(iat) * cmat(iat, jat) + atrace_local(:, jat)
+         dadr_local(:, iat, iat) = -dG * qvec(jat) * cmat(jat, iat) + dadr_local(:, iat, iat)
+         dadr_local(:, jat, jat) = +dG * qvec(iat) * cmat(iat, jat) + dadr_local(:, jat, jat)
          dadr_local(:, iat, jat) = -dG * qvec(iat) * cmat(iat, jat) + dadr_local(:, iat, jat)
          dadr_local(:, jat, iat) = +dG * qvec(jat) * cmat(jat, iat) + dadr_local(:, jat, iat)
          dadL_local(:, :, iat) = +dS * qvec(jat) * cmat(jat, iat) + dadL_local(:, :, iat)
@@ -853,8 +824,8 @@ subroutine get_damat_0d(self, mol, cn, qloc, qvec, dcndr, dcndL, &
 
          ! Capacitance derivative off-diagonal
          dtmp = erf(sqrt(r2) * gam) / (sqrt(r2))
-         atrace_local(:, iat) = -dtmp * qvec(jat) * dcdr(:, jat, iat) + atrace_local(:, iat)
-         atrace_local(:, jat) = -dtmp * qvec(iat) * dcdr(:, iat, jat) + atrace_local(:, jat)
+         dadr_local(:, iat, iat) = -dtmp * qvec(jat) * dcdr(:, jat, iat) + dadr_local(:, iat, iat)
+         dadr_local(:, jat, jat) = -dtmp * qvec(iat) * dcdr(:, iat, jat) + dadr_local(:, jat, jat)
          dadr_local(:, iat, jat) = +dtmp * qvec(iat) * dcdr(:, iat, jat) + dadr_local(:, iat, jat)
          dadr_local(:, jat, iat) = +dtmp * qvec(jat) * dcdr(:, jat, iat) + dadr_local(:, jat, iat)
          dadL_local(:, :, iat) = -dtmp * qvec(jat) * spread(dcdr(:, iat, jat), 2, 3) * spread(vec, 1, 3) &
@@ -888,17 +859,16 @@ subroutine get_damat_0d(self, mol, cn, qloc, qvec, dcndr, dcndL, &
    end do
    !$omp end do
    !$omp critical (get_damat_0d_)
-   atrace(:, :) = atrace + atrace_local
    dadr(:, :, :) = dadr + dadr_local
    dadL(:, :, :) = dadL + dadL_local
    !$omp end critical (get_damat_0d_)
-   deallocate(dadL_local, dadr_local, atrace_local)
+   deallocate(dadL_local, dadr_local)
    !$omp end parallel
 
 end subroutine get_damat_0d
 
 subroutine get_damat_3d(self, mol, wsc, dtrans, cn, qloc, qvec, dcndr, dcndL, dqlocdr, &
-   & dqlocdL, cmat, dcdr, dcdL, dadr, dadL, atrace)
+   & dqlocdL, cmat, dcdr, dcdL, dadr, dadL)
    class(eeqbc_model), intent(in) :: self
    type(structure_type), intent(in) :: mol
    type(wignerseitz_cell), intent(in) :: wsc
@@ -915,7 +885,6 @@ subroutine get_damat_3d(self, mol, wsc, dtrans, cn, qloc, qvec, dcndr, dcndL, dq
    real(wp), intent(in) :: dcdL(:, :, :)
    real(wp), intent(out) :: dadr(:, :, :)
    real(wp), intent(out) :: dadL(:, :, :)
-   real(wp), intent(out) :: atrace(:, :)
 
    integer :: iat, jat, izp, jzp, img
    real(wp) :: rij(3), vec(3), r2, gam, arg, dtmp, norm_cn, rvdw, wsw, dgam
@@ -924,22 +893,19 @@ subroutine get_damat_3d(self, mol, wsc, dtrans, cn, qloc, qvec, dcndr, dcndL, dq
    real(wp), allocatable :: dgamdr(:, :)
 
    ! Thread-private arrays for reduction
-   real(wp), allocatable :: atrace_local(:, :)
    real(wp), allocatable :: dadr_local(:, :, :), dadL_local(:, :, :)
 
    allocate(dgamdr(3, mol%nat))
 
-   atrace(:, :) = 0.0_wp
    dadr(:, :, :) = 0.0_wp
    dadL(:, :, :) = 0.0_wp
 
    !$omp parallel default(none) &
-   !$omp shared(self, mol, cn, qloc, qvec, wsc, dadr, dadL, atrace) &
+   !$omp shared(self, mol, cn, qloc, qvec, wsc, dadr, dadL) &
    !$omp shared (cmat, dcdr, dcdL, dcndr, dcndL, dqlocdr, dqlocdL, dtrans) &
    !$omp private(iat, izp, jat, jzp, img, gam, rij, vec, r2, dtmp, norm_cn, arg, rvdw) &
    !$omp private(radi, radj, dradi, dradj, capi, capj, dgamdr, dgamdL, dG, dS, wsw) &
-   !$omp private(dgam, dadr_local, dadL_local, atrace_local)
-   allocate(atrace_local, source=atrace)
+   !$omp private(dgam, dadr_local, dadL_local)
    allocate(dadr_local, source=dadr)
    allocate(dadL_local, source=dadL)
    !$omp do schedule(guided)
@@ -978,8 +944,8 @@ subroutine get_damat_3d(self, mol, wsc, dtrans, cn, qloc, qvec, dcndr, dcndL, dq
             dgam = dgam * wsw
 
             ! Explicit derivative
-            atrace_local(:, iat) = -dG * qvec(jat) + atrace_local(:, iat)
-            atrace_local(:, jat) = +dG * qvec(iat) + atrace_local(:, jat)
+            dadr_local(:, iat, iat) = -dG * qvec(jat) + dadr_local(:, iat, iat)
+            dadr_local(:, jat, jat) = +dG * qvec(iat) + dadr_local(:, jat, jat)
             dadr_local(:, iat, jat) = -dG * qvec(iat) + dadr_local(:, iat, jat)
             dadr_local(:, jat, iat) = +dG * qvec(jat) + dadr_local(:, jat, iat)
             dadL_local(:, :, jat) = +dS * qvec(iat) + dadL_local(:, :, jat)
@@ -996,8 +962,8 @@ subroutine get_damat_3d(self, mol, wsc, dtrans, cn, qloc, qvec, dcndr, dcndL, dq
             dS = dS * wsw
 
             ! Capacitance derivative off-diagonal
-            atrace_local(:, iat) = +qvec(jat) * dG(:) + atrace_local(:, iat)
-            atrace_local(:, jat) = -qvec(iat) * dG(:) + atrace_local(:, jat)
+            dadr_local(:, iat, iat) = +qvec(jat) * dG(:) + dadr_local(:, iat, iat)
+            dadr_local(:, jat, jat) = -qvec(iat) * dG(:) + dadr_local(:, jat, jat)
             dadr_local(:, jat, iat) = -qvec(jat) * dG(:) + dadr_local(:, jat, iat)
             dadr_local(:, iat, jat) = +qvec(iat) * dG(:) + dadr_local(:, iat, jat)
             dadL_local(:, :, jat) = -qvec(iat) * dS(:, :) + dadL_local(:, :, jat)
@@ -1055,11 +1021,10 @@ subroutine get_damat_3d(self, mol, wsc, dtrans, cn, qloc, qvec, dcndr, dcndL, dq
    end do
    !$omp end do
    !$omp critical (get_damat_3d_)
-   atrace(:, :) = atrace + atrace_local
    dadr(:, :, :) = dadr + dadr_local
    dadL(:, :, :) = dadL + dadL_local
    !$omp end critical (get_damat_3d_)
-   deallocate(dadL_local, dadr_local, atrace_local)
+   deallocate(dadL_local, dadr_local)
    !$omp end parallel
 
 end subroutine get_damat_3d
@@ -1166,12 +1131,6 @@ subroutine get_cmat_0d(self, mol, cmat)
    !$omp end do
    !$omp end parallel
 
-   if (size(cmat, 1) == mol%nat + 1) then
-      cmat(mol%nat + 1, 1:mol%nat) = 0.0_wp
-      cmat(1:mol%nat, mol%nat + 1) = 0.0_wp
-      cmat(mol%nat + 1, mol%nat + 1) = 1.0_wp
-   end if
-
 end subroutine get_cmat_0d
 
 subroutine get_cmat_3d(self, mol, wsc, dtrans, cmat)
@@ -1236,12 +1195,6 @@ subroutine get_cmat_3d(self, mol, wsc, dtrans, cmat)
    end do
    !$omp end do
    !$omp end parallel
-
-   if (size(cmat, 1) == mol%nat + 1) then
-      cmat(mol%nat + 1, 1:mol%nat) = 0.0_wp
-      cmat(1:mol%nat, mol%nat + 1) = 0.0_wp
-      cmat(mol%nat + 1, mol%nat + 1) = 1.0_wp
-   end if
 
 end subroutine get_cmat_3d
 
@@ -1315,7 +1268,6 @@ subroutine get_dcmat_0d(self, mol, dcdr, dcdL)
    real(wp), allocatable :: dcdiag(:, :)
 
    allocate(dcdiag(3, mol%nat), source=0.0_wp)
-   if (size(dcdr, 3) > mol%nat) dcdr(:, :, mol%nat + 1) = 0.0_wp
    dcdL(:, :, :) = 0.0_wp
 
    ! Off-diagonal pairs (jat < iat) have a unique owner; reduce only O(N) terms
@@ -1368,7 +1320,6 @@ subroutine get_dcmat_3d(self, mol, wsc, dtrans, dcdr, dcdL)
    real(wp), allocatable :: dcdiag(:, :)
 
    allocate(dcdiag(3, mol%nat), source=0.0_wp)
-   if (size(dcdr, 3) > mol%nat) dcdr(:, :, mol%nat + 1) = 0.0_wp
    dcdL(:, :, :) = 0.0_wp
 
    ! Off-diagonal pairs (jat < iat) have a unique owner; reduce only O(N) terms
