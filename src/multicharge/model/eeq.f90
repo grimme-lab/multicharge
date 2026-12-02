@@ -28,12 +28,12 @@ module multicharge_model_eeq
    use mctc_io_constants, only: pi
    use mctc_io_math, only: outerprod
    use mctc_ncoord, only: new_ncoord, cn_count
-   use mctc_wignerseitz, only: new_wignerseitz_cell
+   use mctc_wignerseitz, only: wignerseitz_cell, new_wignerseitz_cell
    use multicharge_blas, only: gemm
    use multicharge_ewald, only: ewald_data, ewald_work, get_ewald_setup, &
       & prepare_amat_rec, prepare_damat_rec, prepare_hess_rec, &
       & get_amat_rec, get_damat_rec, get_hess_rec
-   use multicharge_model_cache, only: cache_container, model_cache
+   use multicharge_model_cache, only: mchrg_cache
    use multicharge_model_hessian, only: coulomb_kernel, radial_hessian, &
       & add_pair_hessian, add_pair_block
    use multicharge_model_type, only: mchrg_model_type
@@ -41,13 +41,6 @@ module multicharge_model_eeq
    private
 
    public :: eeq_model, new_eeq_model
-
-
-   !> Cache for the electronegativity equilibration model
-   type, extends(model_cache), public :: eeq_cache
-      !> Geometry and lattice translations for periodic Ewald summation
-      type(ewald_data) :: ewald
-   end type eeq_cache
 
 
    !> Electronegativity equilibration model
@@ -138,7 +131,7 @@ end subroutine new_eeq_model
 
 
 !> Store the coordination numbers and set up the periodic environment
-subroutine update(self, mol, error, cache, cn, qloc, dcndr, dcndL, dqlocdr, dqlocdL)
+subroutine update(self, mol, error, cache, trans, grad)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -150,38 +143,27 @@ subroutine update(self, mol, error, cache, cn, qloc, dcndr, dcndL, dqlocdr, dqlo
    type(error_type), allocatable, intent(out) :: error
 
    !> Cache for the charge model
-   type(cache_container), intent(inout) :: cache
+   type(mchrg_cache), intent(inout) :: cache
 
-   !> Coordination number
-   real(wp), intent(in) :: cn(:)
+   !> Lattice translations within the coordination number cutoff
+   real(wp), intent(in) :: trans(:, :)
 
-   !> Local atomic partial charges (unused by EEQ)
-   real(wp), intent(in), optional :: qloc(:)
+   !> Flag to compute derivatives
+   logical, intent(in) :: grad
 
-   !> Derivative of the coordination number w.r.t. atomic positions
-   real(wp), intent(in), optional :: dcndr(:, :, :)
+   if (.not. allocated(cache%cn)) allocate(cache%cn(mol%nat))
+   if (.not. allocated(cache%vrhs)) allocate(cache%vrhs(mol%nat + 1))
 
-   !> Derivative of the coordination number w.r.t. lattice strain
-   real(wp), intent(in), optional :: dcndL(:, :, :)
-
-   !> Derivative of the local charges w.r.t. atomic positions (unused by EEQ)
-   real(wp), intent(in), optional :: dqlocdr(:, :, :)
-
-   !> Derivative of the local charges w.r.t. lattice strain (unused by EEQ)
-   real(wp), intent(in), optional :: dqlocdL(:, :, :)
-
-   type(eeq_cache), pointer :: ptr
-
-   call taint(cache, ptr)
+   cache%grad = grad
 
    ! Refer CN arrays in cache
-   ptr%cn = cn
-   if (present(dcndr) .and. present(dcndL)) then
-      ptr%dcndr = dcndr
-      ptr%dcndL = dcndL
+   if (grad) then
+      if (.not. allocated(cache%dcndr)) allocate(cache%dcndr(3, mol%nat, mol%nat))
+      if (.not. allocated(cache%dcndL)) allocate(cache%dcndL(3, 3, mol%nat))
+      call self%ncoord%get_coordination_number(mol, trans, cache%cn, &
+         & cache%dcndr, cache%dcndL)
    else
-      if (allocated(ptr%dcndr)) deallocate(ptr%dcndr)
-      if (allocated(ptr%dcndL)) deallocate(ptr%dcndL)
+      call self%ncoord%get_coordination_number(mol, trans, cache%cn)
    end if
 
    if (any(mol%periodic)) then
@@ -191,20 +173,20 @@ subroutine update(self, mol, error, cache, cn, qloc, dcndr, dcndL, dqlocdr, dqlo
          return
       end if
 
-      call new_wignerseitz_cell(ptr%wsc, mol, error)
+      call new_wignerseitz_cell(cache%wsc, mol, error)
       if (allocated(error)) return
 
-      call get_ewald_setup(mol, ptr%wsc, get_gam_min(self), ptr%ewald, error)
+      call get_ewald_setup(mol, cache%wsc, get_gam_min(self), cache%ewald, error)
       if (allocated(error)) return
    else
-      ptr%ewald = ewald_data()
+      cache%ewald = ewald_data()
    end if
 
 end subroutine update
 
 
 !> Evaluate the right-hand side (electronegativity vector)
-subroutine get_xvec(self, mol, cache, xvec)
+subroutine get_xvec(self, mol, cache, xvec, qcons)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -213,25 +195,25 @@ subroutine get_xvec(self, mol, cache, xvec)
    type(structure_type), intent(in) :: mol
 
    !> Cache for the charge model
-   type(cache_container), intent(inout) :: cache
+   type(mchrg_cache), intent(inout) :: cache
 
    !> Electronegativity vector, total charge in the last entry
    real(wp), intent(out) :: xvec(:)
 
+   !> Include the total charge constraint
+   logical, intent(in) :: qcons
+
    integer :: iat, izp
    real(wp) :: tmp
-   type(eeq_cache), pointer :: ptr
-
-   call view(cache, ptr)
 
    !$omp parallel do default(none) schedule(runtime) &
-   !$omp shared(mol, self, xvec, ptr) private(iat, izp, tmp)
+   !$omp shared(mol, self, xvec, cache) private(iat, izp, tmp)
    do iat = 1, mol%nat
       izp = mol%id(iat)
-      tmp = self%kcnchi(izp) / sqrt(ptr%cn(iat) + reg)
-      xvec(iat) = -self%chi(izp) + tmp * ptr%cn(iat)
+      tmp = self%kcnchi(izp) / sqrt(cache%cn(iat) + reg)
+      xvec(iat) = -self%chi(izp) + tmp * cache%cn(iat)
    end do
-   xvec(mol%nat + 1) = mol%charge
+   if (qcons) xvec(mol%nat + 1) = mol%charge
 
 end subroutine get_xvec
 
@@ -246,7 +228,7 @@ subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
    type(structure_type), intent(in) :: mol
 
    !> Cache for the charge model
-   type(cache_container), intent(inout) :: cache
+   type(mchrg_cache), intent(inout) :: cache
 
    !> Derivative of the EN vector w.r.t. atomic positions
    real(wp), intent(out), contiguous :: dxdr(:, :, :)
@@ -256,28 +238,25 @@ subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
 
    integer :: iat, izp
    real(wp) :: tmp
-   type(eeq_cache), pointer :: ptr
-
-   call view(cache, ptr)
 
    dxdr(:, :, :) = 0.0_wp
    dxdL(:, :, :) = 0.0_wp
 
    !$omp parallel do default(none) schedule(runtime) &
-   !$omp shared(mol, self, ptr, dxdr, dxdL) &
+   !$omp shared(mol, self, cache, dxdr, dxdL) &
    !$omp private(iat, izp, tmp)
    do iat = 1, mol%nat
       izp = mol%id(iat)
-      tmp = self%kcnchi(izp) * (0.5_wp*ptr%cn(iat) + reg) / (ptr%cn(iat) + reg)**1.5_wp
-      dxdr(:, :, iat) = tmp * ptr%dcndr(:, :, iat)
-      dxdL(:, :, iat) = tmp * ptr%dcndL(:, :, iat)
+      tmp = self%kcnchi(izp) * (0.5_wp*cache%cn(iat) + reg) / (cache%cn(iat) + reg)**1.5_wp
+      dxdr(:, :, iat) = tmp * cache%dcndr(:, :, iat)
+      dxdL(:, :, iat) = tmp * cache%dcndL(:, :, iat)
    end do
 
 end subroutine get_xvec_derivs
 
 
 !> Evaluate the Coulomb matrix
-subroutine get_coulomb_matrix(self, mol, cache, amat)
+subroutine get_coulomb_matrix(self, mol, cache, qcons)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -286,19 +265,22 @@ subroutine get_coulomb_matrix(self, mol, cache, amat)
    type(structure_type), intent(in) :: mol
 
    !> Cache for the charge model
-   type(cache_container), intent(inout) :: cache
+   type(mchrg_cache), intent(inout) :: cache
 
-   !> Coulomb matrix, bordered by the charge constraint
-   real(wp), intent(out) :: amat(:, :)
-
-   type(eeq_cache), pointer :: ptr
-
-   call view(cache, ptr)
+   !> Include the total charge constraint
+   logical, intent(in) :: qcons
 
    if (any(mol%periodic)) then
-      call get_amat_pbc(self, mol, ptr, amat)
+      call get_amat_pbc(self, mol, cache%wsc, cache%ewald, cache%amat)
    else
-      call get_amat_0d(self, mol, amat)
+      call get_amat_0d(self, mol, cache%amat)
+   end if
+
+   if (qcons) then
+      ! Border the matrix with the total charge constraint
+      cache%amat(mol%nat + 1, 1:mol%nat + 1) = 1.0_wp
+      cache%amat(1:mol%nat + 1, mol%nat + 1) = 1.0_wp
+      cache%amat(mol%nat + 1, mol%nat + 1) = 0.0_wp
    end if
 
 end subroutine get_coulomb_matrix
@@ -343,10 +325,6 @@ subroutine get_amat_0d(self, mol, amat)
    end do
    !$omp end parallel do
 
-   amat(mol%nat + 1, 1:mol%nat + 1) = 1.0_wp
-   amat(1:mol%nat + 1, mol%nat + 1) = 1.0_wp
-   amat(mol%nat + 1, mol%nat + 1) = 0.0_wp
-
 end subroutine get_amat_0d
 
 
@@ -365,7 +343,7 @@ end function get_gam_min
 
 
 !> Coulomb matrix of Gaussian charges for a 1D, 2D, or 3D periodic structure (Ewald sum)
-subroutine get_amat_pbc(self, mol, ptr, amat)
+subroutine get_amat_pbc(self, mol, wsc, ewald, amat)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -373,8 +351,11 @@ subroutine get_amat_pbc(self, mol, ptr, amat)
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
 
-   !> Prepared periodic EEQ cache
-   type(eeq_cache), intent(in) :: ptr
+   !> Wigner-Seitz cell images
+   type(wignerseitz_cell), intent(in) :: wsc
+
+   !> Periodic Ewald geometry and lattice translations
+   type(ewald_data), intent(in) :: ewald
 
    !> Coulomb matrix, bordered by the charge constraint
    real(wp), intent(out) :: amat(:, :)
@@ -384,21 +365,21 @@ subroutine get_amat_pbc(self, mol, ptr, amat)
    real(wp), allocatable :: self_diag(:)
    type(ewald_work) :: work
 
-   call prepare_amat_rec(ptr%ewald, work, rself)
+   call prepare_amat_rec(ewald, work, rself)
 
    ! Self-interaction depends only on species; precompute once per unique element
    allocate(self_diag(mol%nid))
    do izp = 1, mol%nid
       gam = 1.0_wp / (sqrt(2.0_wp) * self%rad(izp))
-      call get_amat_dir(zero, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dtmp)
-      self_diag(izp) = dtmp + rself - 2.0_wp * ptr%ewald%alpha / sqrtpi &
+      call get_amat_dir(zero, gam, ewald%alpha, ewald%dtrans, dtmp)
+      self_diag(izp) = dtmp + rself - 2.0_wp * ewald%alpha / sqrtpi &
          & + (self%eta(izp) + sqrt2pi / self%rad(izp))
    end do
 
    ! Every matrix element belongs to one pair; no thread-local matrix is needed.
    npair = mol%nat * (mol%nat + 1) / 2
    !$omp parallel do default(none) schedule(runtime) &
-   !$omp shared(amat, mol, self, ptr, work, self_diag, npair) &
+   !$omp shared(amat, mol, self, wsc, ewald, work, self_diag, npair) &
    !$omp private(iat, jat, izp, jzp, img, gam, wsw, rij, vec, dtmp, rtmp, tmp)
    do ipair = 1, npair
       iat = int(0.5_wp * (sqrt(8.0_wp * real(ipair, wp) + 1.0_wp) - 1.0_wp))
@@ -412,26 +393,22 @@ subroutine get_amat_pbc(self, mol, ptr, amat)
       else
          gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
          rij = mol%xyz(:, jat) - mol%xyz(:, iat)
-         wsw = 1.0_wp / real(ptr%wsc%nimg(jat, iat), wp)
+         wsw = 1.0_wp / real(wsc%nimg(jat, iat), wp)
          tmp = 0.0_wp
-         do img = 1, ptr%wsc%nimg(jat, iat)
-            vec = rij + ptr%wsc%trans(:, ptr%wsc%tridx(img, jat, iat))
-            call get_amat_dir(vec, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dtmp)
+         do img = 1, wsc%nimg(jat, iat)
+            vec = rij + wsc%trans(:, wsc%tridx(img, jat, iat))
+            call get_amat_dir(vec, gam, ewald%alpha, ewald%dtrans, dtmp)
             tmp = tmp + dtmp
          end do
          ! Reciprocal sum is invariant under lattice shifts; evaluate once per pair
-         call get_amat_rec(ptr%ewald, work, &
-            & rij + ptr%wsc%trans(:, ptr%wsc%tridx(1, jat, iat)), rtmp)
+         call get_amat_rec(ewald, work, &
+            & rij + wsc%trans(:, wsc%tridx(1, jat, iat)), rtmp)
          tmp = tmp * wsw + rtmp
       end if
       amat(jat, iat) = tmp
       amat(iat, jat) = tmp
    end do
    !$omp end parallel do
-
-   amat(mol%nat + 1, 1:mol%nat + 1) = 1.0_wp
-   amat(1:mol%nat + 1, mol%nat + 1) = 1.0_wp
-   amat(mol%nat + 1, mol%nat + 1) = 0.0_wp
 
 end subroutine get_amat_pbc
 
@@ -472,7 +449,7 @@ end subroutine get_amat_dir
 
 
 !> Evaluate the derivatives of the Coulomb matrix contracted with a charge vector
-subroutine get_coulomb_derivs(self, mol, cache, qvec, dadr, dadL, atrace)
+subroutine get_coulomb_derivs(self, mol, cache, qvec, dadr, dadL)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -481,35 +458,28 @@ subroutine get_coulomb_derivs(self, mol, cache, qvec, dadr, dadL, atrace)
    type(structure_type), intent(in) :: mol
 
    !> Cache for the charge model
-   type(cache_container), intent(inout) :: cache
+   type(mchrg_cache), intent(inout) :: cache
 
    !> Partial charge vector
    real(wp), intent(in) :: qvec(:)
 
    !> Derivative of the Coulomb matrix w.r.t. atomic positions
-   real(wp), intent(out) :: dadr(:, :, :)
+   real(wp), intent(out), contiguous :: dadr(:, :, :)
 
    !> Derivative of the Coulomb matrix w.r.t. lattice strain
-   real(wp), intent(out) :: dadL(:, :, :)
-
-   !> On-site trace of the position derivatives
-   real(wp), intent(out) :: atrace(:, :)
-
-   type(eeq_cache), pointer :: ptr
-
-   call view(cache, ptr)
+   real(wp), intent(out), contiguous :: dadL(:, :, :)
 
    if (any(mol%periodic)) then
-      call get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
+      call get_damat_pbc(self, mol, cache%wsc, cache%ewald, qvec, dadr, dadL)
    else
-      call get_damat_0d(self, mol, qvec, dadr, dadL, atrace)
+      call get_damat_0d(self, mol, qvec, dadr, dadL)
    end if
 
 end subroutine get_coulomb_derivs
 
 
 !> Coulomb matrix derivatives for a molecular structure
-subroutine get_damat_0d(self, mol, qvec, dadr, dadL, atrace)
+subroutine get_damat_0d(self, mol, qvec, dadr, dadL)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -526,12 +496,11 @@ subroutine get_damat_0d(self, mol, qvec, dadr, dadL, atrace)
    !> Derivative of the Coulomb matrix w.r.t. lattice strain
    real(wp), intent(out) :: dadL(:, :, :)
 
-   !> On-site trace of the position derivatives
-   real(wp), intent(out) :: atrace(:, :)
-
    integer :: iat, jat, izp, jzp, ipair, npair
    real(wp) :: vec(3), r2, gam, arg, dtmp, dG(3), dS(3, 3)
+   real(wp) :: atrace(3, mol%nat)
 
+   ! On-site trace of the position derivatives
    atrace(:, :) = 0.0_wp
    dadL(:, :, :) = 0.0_wp
    npair = mol%nat*(mol%nat+1)/2
@@ -571,11 +540,15 @@ subroutine get_damat_0d(self, mol, qvec, dadr, dadL, atrace)
    !$omp end do
    !$omp end parallel
 
+   do iat = 1, mol%nat
+      dadr(:, iat, iat) = atrace(:, iat)
+   end do
+
 end subroutine get_damat_0d
 
 
 !> Coulomb matrix derivatives for a 1D, 2D, or 3D periodic structure (Ewald sum)
-subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
+subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -583,8 +556,11 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
 
-   !> Prepared periodic EEQ cache
-   type(eeq_cache), intent(in) :: ptr
+   !> Wigner-Seitz cell images
+   type(wignerseitz_cell), intent(in) :: wsc
+
+   !> Periodic Ewald geometry and lattice translations
+   type(ewald_data), intent(in) :: ewald
 
    !> Partial charge vector
    real(wp), intent(in) :: qvec(:)
@@ -595,32 +571,31 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
    !> Derivative of the Coulomb matrix w.r.t. lattice strain
    real(wp), intent(out) :: dadL(:, :, :)
 
-   !> On-site trace of the position derivatives
-   real(wp), intent(out) :: atrace(:, :)
-
    integer :: iat, jat, izp, jzp, img, ipair, npair
    real(wp) :: gam, wsw, rij(3), vec(3), ds_self(3, 3)
    real(wp) :: dg(3), ds(3, 3), dgd(3), dsd(3, 3), dgr(3), dsr(3, 3)
+   real(wp) :: atrace(3, mol%nat)
    real(wp), allocatable :: self_strain(:, :, :)
    type(ewald_work) :: work
 
-   call prepare_damat_rec(ptr%ewald, work, ds_self)
+   call prepare_damat_rec(ewald, work, ds_self)
 
    ! Self-image strain depends only on species; precompute once per unique element
    allocate(self_strain(3, 3, mol%nid))
    do izp = 1, mol%nid
       gam = 1.0_wp / (sqrt(2.0_wp) * self%rad(izp))
-      call get_damat_dir(zero, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dgd, dsd)
+      call get_damat_dir(zero, gam, ewald%alpha, ewald%dtrans, dgd, dsd)
       self_strain(:, :, izp) = dsd + ds_self
    end do
 
+   ! On-site trace of the position derivatives
    atrace(:, :) = 0.0_wp
    dadL(:, :, :) = 0.0_wp
    npair = mol%nat * (mol%nat + 1) / 2
    ! Pair derivatives have unique owners. Only atom-wise traces and strain
    ! derivatives need reduction, with O(N) storage per thread.
    !$omp parallel default(none) &
-   !$omp shared(dadr, mol, self, ptr, work, self_strain, qvec, npair) &
+   !$omp shared(dadr, mol, self, wsc, ewald, work, self_strain, qvec, npair) &
    !$omp private(iat, jat, izp, jzp, ipair, img, gam, wsw, rij, vec, &
    !$omp& dg, ds, dgd, dsd, dgr, dsr) &
    !$omp reduction(+:atrace, dadL)
@@ -642,18 +617,18 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
       else
          gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
          rij = mol%xyz(:, jat) - mol%xyz(:, iat)
-         wsw = 1.0_wp / real(ptr%wsc%nimg(jat, iat), wp)
+         wsw = 1.0_wp / real(wsc%nimg(jat, iat), wp)
          dg(:) = 0.0_wp
          ds(:, :) = 0.0_wp
-         do img = 1, ptr%wsc%nimg(jat, iat)
-            vec = rij + ptr%wsc%trans(:, ptr%wsc%tridx(img, jat, iat))
-            call get_damat_dir(vec, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dgd, dsd)
+         do img = 1, wsc%nimg(jat, iat)
+            vec = rij + wsc%trans(:, wsc%tridx(img, jat, iat))
+            call get_damat_dir(vec, gam, ewald%alpha, ewald%dtrans, dgd, dsd)
             dg = dg + dgd
             ds = ds + dsd
          end do
          ! Reciprocal derivatives are invariant under lattice shifts; evaluate once
-         call get_damat_rec(ptr%ewald, work, &
-            & rij + ptr%wsc%trans(:, ptr%wsc%tridx(1, jat, iat)), dgr, dsr)
+         call get_damat_rec(ewald, work, &
+            & rij + wsc%trans(:, wsc%tridx(1, jat, iat)), dgr, dsr)
          dg = dg * wsw + dgr
          ds = ds * wsw + dsr
          atrace(:, iat) = atrace(:, iat) - dg * qvec(jat)
@@ -666,6 +641,10 @@ subroutine get_damat_pbc(self, mol, ptr, qvec, dadr, dadL, atrace)
    end do
    !$omp end do
    !$omp end parallel
+
+   do iat = 1, mol%nat
+      dadr(:, iat, iat) = atrace(:, iat)
+   end do
 
 end subroutine get_damat_pbc
 
@@ -734,7 +713,7 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    type(error_type), allocatable, intent(out) :: error
 
    !> Cache for the charge model
-   type(cache_container), intent(inout) :: cache
+   type(mchrg_cache), intent(inout) :: cache
 
    !> Adjoint vector
    real(wp), intent(in) :: adj(:)
@@ -746,10 +725,8 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    real(wp) :: c, weight
    real(wp), allocatable :: dEdcn(:), dcndr(:, :), work(:, :), trans(:, :)
    real(wp), allocatable :: diagonal(:, :, :)
-   type(eeq_cache), pointer :: ptr
 
-   call view(cache, ptr)
-   if (.not. associated(ptr)) then
+   if (.not. allocated(cache%dcndr)) then
       call fatal_error(error, "Incompatible EEQ response cache")
       return
    end if
@@ -757,10 +734,10 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    ! Coordination number contribution through the electronegativity vector
    nat = mol%nat
    allocate(dEdcn(nat), work(3 * nat, nat))
-   dcndr = reshape(ptr%dcndr, [3 * nat, nat])
+   dcndr = reshape(cache%dcndr, [3 * nat, nat])
    do iat = 1, nat
       izp = mol%id(iat)
-      c = ptr%cn(iat)
+      c = cache%cn(iat)
       dEdcn(iat) = adj(iat) * self%kcnchi(izp) * (0.5_wp * c + reg) / (c + reg)**1.5_wp
       weight = -adj(iat) * self%kcnchi(izp) * (0.25_wp * c + reg) / (c + reg)**2.5_wp
       work(:, iat) = weight * dcndr(:, iat)
@@ -775,10 +752,10 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    ! Coulomb contribution, diagonal blocks are accumulated separately
    allocate(diagonal(3, 3, nat), source=0.0_wp)
    if (any(mol%periodic)) then
-      call add_coulomb_hessian_pbc(self, mol, ptr, cache%qvec, adj, hessian, &
-         & diagonal)
+      call add_coulomb_hessian_pbc(self, mol, cache%wsc, cache%ewald, cache%vrhs, &
+         & adj, hessian, diagonal)
    else
-      call add_coulomb_hessian_0d(self, mol, cache%qvec, adj, hessian, diagonal)
+      call add_coulomb_hessian_0d(self, mol, cache%vrhs, adj, hessian, diagonal)
    end if
 
    !$omp parallel do default(none) schedule(static) &
@@ -845,7 +822,7 @@ end subroutine add_coulomb_hessian_0d
 
 
 !> Coulomb Hessian blocks for a 1D, 2D, or 3D periodic structure (Ewald sum)
-subroutine add_coulomb_hessian_pbc(self, mol, ptr, qvec, adj, hessian, diagonal)
+subroutine add_coulomb_hessian_pbc(self, mol, wsc, ewald, qvec, adj, hessian, diagonal)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -853,8 +830,11 @@ subroutine add_coulomb_hessian_pbc(self, mol, ptr, qvec, adj, hessian, diagonal)
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
 
-   !> Prepared periodic EEQ cache
-   type(eeq_cache), intent(in) :: ptr
+   !> Wigner-Seitz cell images
+   type(wignerseitz_cell), intent(in) :: wsc
+
+   !> Periodic Ewald geometry and lattice translations
+   type(ewald_data), intent(in) :: ewald
 
    !> Partial charge vector
    real(wp), intent(in) :: qvec(:)
@@ -872,13 +852,13 @@ subroutine add_coulomb_hessian_pbc(self, mol, ptr, qvec, adj, hessian, diagonal)
    real(wp) :: rij(3), vec(3), box(3, 3), dbox(3, 3), rbox(3, 3), gam, weight, wsw
    type(ewald_work) :: work
 
-   call prepare_hess_rec(ptr%ewald, work)
+   call prepare_hess_rec(ewald, work)
 
    ! Each pair owns its off-diagonal blocks. Only the diagonal blocks are
    ! reduced, avoiding a full (3N, 3N) Hessian copy for every OpenMP thread.
    npair = mol%nat * (mol%nat + 1) / 2
    !$omp parallel do default(none) schedule(runtime) &
-   !$omp shared(self, mol, ptr, work, qvec, adj, hessian, npair) &
+   !$omp shared(self, mol, wsc, ewald, work, qvec, adj, hessian, npair) &
    !$omp private(iat, jat, izp, jzp, img, rij, vec, box, dbox, rbox, &
    !$omp& gam, weight, wsw) &
    !$omp reduction(+:diagonal)
@@ -892,16 +872,16 @@ subroutine add_coulomb_hessian_pbc(self, mol, ptr, qvec, adj, hessian, diagonal)
       gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
       weight = -(adj(iat) * qvec(jat) + adj(jat) * qvec(iat))
       rij = mol%xyz(:, jat) - mol%xyz(:, iat)
-      wsw = 1.0_wp / real(ptr%wsc%nimg(jat, iat), wp)
+      wsw = 1.0_wp / real(wsc%nimg(jat, iat), wp)
       box = 0.0_wp
-      do img = 1, ptr%wsc%nimg(jat, iat)
-         vec = rij + ptr%wsc%trans(:, ptr%wsc%tridx(img, jat, iat))
-         call get_hess_dir(vec, gam, ptr%ewald%alpha, ptr%ewald%dtrans, dbox)
+      do img = 1, wsc%nimg(jat, iat)
+         vec = rij + wsc%trans(:, wsc%tridx(img, jat, iat))
+         call get_hess_dir(vec, gam, ewald%alpha, ewald%dtrans, dbox)
          box = box + dbox
       end do
       ! Reciprocal Hessian is invariant under lattice shifts; evaluate once
-      call get_hess_rec(ptr%ewald, work, &
-         & rij + ptr%wsc%trans(:, ptr%wsc%tridx(1, jat, iat)), rbox)
+      call get_hess_rec(ewald, work, &
+         & rij + wsc%trans(:, wsc%tridx(1, jat, iat)), rbox)
       call add_pair_block(iat, jat, weight * (box * wsw + rbox), hessian, diagonal)
    end do
    !$omp end parallel do
@@ -943,52 +923,6 @@ pure subroutine get_hess_dir(rij, gam, alp, trans, dbox)
    end do
 
 end subroutine get_hess_dir
-
-
-!> Inspect cache and reallocate it in case of type mismatch
-subroutine taint(cache, ptr)
-
-   !> Instance of the cache
-   type(cache_container), target, intent(inout) :: cache
-
-   !> Reference to the cache
-   type(eeq_cache), pointer, intent(out) :: ptr
-
-   if (allocated(cache%raw)) then
-      call view(cache, ptr)
-      if (associated(ptr)) return
-      deallocate(cache%raw)
-   end if
-
-   if (.not. allocated(cache%raw)) then
-      block
-         type(eeq_cache), allocatable :: tmp
-         allocate(tmp)
-         call move_alloc(tmp, cache%raw)
-      end block
-   end if
-
-   call view(cache, ptr)
-
-end subroutine taint
-
-
-!> Return reference to cache after resolving its type
-subroutine view(cache, ptr)
-
-   !> Instance of the cache
-   type(cache_container), target, intent(inout) :: cache
-
-   !> Reference to the cache
-   type(eeq_cache), pointer, intent(out) :: ptr
-
-   nullify(ptr)
-   select type(target => cache%raw)
-   type is(eeq_cache)
-      ptr => target
-   end select
-
-end subroutine view
 
 
 end module multicharge_model_eeq
