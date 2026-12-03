@@ -91,10 +91,10 @@ subroutine collect_hessian(testsuite)
       & new_unittest("eeq-atom", test_eeq_atom), &
       & new_unittest("eeqbc-atom", test_eeqbc_atom), &
       & new_unittest("eeq-1d", test_eeq_1d), &
-      & new_unittest("eeq-1d-wsc", test_eeq_1d_wsc), &
+      & new_unittest("eeq-1d-halfcell", test_eeq_1d_halfcell), &
       & new_unittest("eeqbc-1d", test_eeqbc_1d), &
       & new_unittest("eeq-2d", test_eeq_2d), &
-      & new_unittest("eeq-2d-wsc", test_eeq_2d_wsc), &
+      & new_unittest("eeq-2d-halfcell", test_eeq_2d_halfcell), &
       & new_unittest("eeqbc-2d", test_eeqbc_2d), &
       & new_unittest("eeq-3d", test_eeq_3d), &
       & new_unittest("eeqbc-3d", test_eeqbc_3d), &
@@ -104,8 +104,8 @@ subroutine collect_hessian(testsuite)
       & new_unittest("eeqbc-3d-urea", test_eeqbc_3d_urea), &
       & new_unittest("eeq-3d-atom", test_eeq_3d_atom), &
       & new_unittest("eeqbc-3d-atom", test_eeqbc_3d_atom), &
-      & new_unittest("eeq-3d-wsc", test_eeq_3d_wsc), &
-      & new_unittest("eeqbc-3d-wsc", test_eeqbc_3d_wsc), &
+      & new_unittest("eeq-3d-halfcell", test_eeq_3d_halfcell), &
+      & new_unittest("eeqbc-3d-halfcell", test_eeqbc_3d_halfcell), &
       & new_unittest("eeq-3d-coincident", test_eeq_3d_coincident), &
       & new_unittest("response-cache", test_response_cache), &
       & new_unittest("invalid-response", test_invalid_response) &
@@ -196,15 +196,15 @@ subroutine test_eeq_1d(error)
 end subroutine test_eeq_1d
 
 
-!> Half-cell displacement along the 1D wire has two equivalent WS images.
-subroutine test_eeq_1d_wsc(error)
+!> Half-cell displacement along the 1D wire has two equidistant periodic images.
+subroutine test_eeq_1d_halfcell(error)
    type(error_type), allocatable, intent(out) :: error
    type(structure_type) :: mol
 
    call new(mol, num_di, xyz_half, lattice=lat_orth, &
       & periodic=[.true., .false., .false.])
    call check_hessian(error, mol, mchrg_model%eeq2019)
-end subroutine test_eeq_1d_wsc
+end subroutine test_eeq_1d_halfcell
 
 
 subroutine test_eeqbc_1d(error)
@@ -227,15 +227,15 @@ subroutine test_eeq_2d(error)
 end subroutine test_eeq_2d
 
 
-!> Half-cell displacement in the 2D slab has two equivalent WS images.
-subroutine test_eeq_2d_wsc(error)
+!> Half-cell displacement in the 2D slab has two equidistant periodic images.
+subroutine test_eeq_2d_halfcell(error)
    type(error_type), allocatable, intent(out) :: error
    type(structure_type) :: mol
 
    call new(mol, num_di, xyz_half, lattice=lat_orth, &
       & periodic=[.true., .true., .false.])
    call check_hessian(error, mol, mchrg_model%eeq2019)
-end subroutine test_eeq_2d_wsc
+end subroutine test_eeq_2d_halfcell
 
 
 subroutine test_eeqbc_2d(error)
@@ -326,26 +326,26 @@ subroutine test_eeqbc_3d_atom(error)
 end subroutine test_eeqbc_3d_atom
 
 
-!> Half-cell displacement in 3D has two equivalent WS images.
-subroutine test_eeq_3d_wsc(error)
+!> Half-cell displacement in 3D has two equidistant periodic images.
+subroutine test_eeq_3d_halfcell(error)
    type(error_type), allocatable, intent(out) :: error
    type(structure_type) :: mol
 
    call new(mol, num_di, xyz_half, lattice=lat_orth, &
       & periodic=[.true., .true., .true.])
    call check_hessian(error, mol, mchrg_model%eeq2019)
-end subroutine test_eeq_3d_wsc
+end subroutine test_eeq_3d_halfcell
 
 
-!> Half-cell displacement in 3D has two equivalent WS images.
-subroutine test_eeqbc_3d_wsc(error)
+!> Half-cell displacement in 3D has two equidistant periodic images.
+subroutine test_eeqbc_3d_halfcell(error)
    type(error_type), allocatable, intent(out) :: error
    type(structure_type) :: mol
 
    call new(mol, num_di, xyz_half, lattice=lat_orth, &
       & periodic=[.true., .true., .true.])
    call check_hessian(error, mol, mchrg_model%eeqbc2025)
-end subroutine test_eeqbc_3d_wsc
+end subroutine test_eeqbc_3d_halfcell
 
 
 !> Instantiate the requested charge model and verify its second response.
