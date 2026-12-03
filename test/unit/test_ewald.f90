@@ -26,6 +26,7 @@ module test_ewald
    use multicharge_ewald_cutoff, only : get_ewald_trans
    use multicharge_ewald_special, only : erfc_exp_2d, expint_e1, fast_f012_1d, &
       & fast_k012_1d
+   use multicharge_lattice, only : get_pair_extent
    use multicharge_model, only : mchrg_model_type
    use multicharge_model_cache, only : mchrg_cache
    use multicharge_param, only : new_eeq2019_model
@@ -355,8 +356,8 @@ subroutine check_alpha_invariance(error, mol, label)
    real(wp) :: dadr_ref(3, 3, 4), dadL_ref(3, 3, 4)
    real(wp) :: dadr_cur(3, 3, 4), dadL_cur(3, 3, 4)
    real(wp) :: hess_ref(9, 9), hess_cur(9, 9)
-   real(wp) :: gam_min, rmax, vec(3), bg_shift
-   integer :: ia, iat, jat, img, nat
+   real(wp) :: gam_min, rmax, bg_shift
+   integer :: ia, nat
 
    nat = mol%nat
    call prepare_ewald_cache(mol, model, cache, qvec, error)
@@ -364,18 +365,8 @@ subroutine check_alpha_invariance(error, mol, label)
 
    gam_min = 1.0_wp / (sqrt(2.0_wp) * maxval(model%rad))
 
-   rmax = 0.0_wp
-   associate (raw => cache)
-      do iat = 1, nat
-         do jat = 1, iat
-            do img = 1, raw%wsc%nimg(jat, iat)
-               vec = mol%xyz(:, jat) - mol%xyz(:, iat) &
-                  & + raw%wsc%trans(:, raw%wsc%tridx(img, jat, iat))
-               rmax = max(rmax, norm2(vec))
-            end do
-         end do
-      end do
-   end associate
+   call get_pair_extent(mol, rmax, error)
+   if (allocated(error)) return
 
    bg_shift = 0.0_wp
    do ia = 1, size(alphas)

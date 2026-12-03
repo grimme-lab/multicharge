@@ -28,7 +28,6 @@ module multicharge_model_eeq
    use mctc_io_constants, only: pi
    use mctc_io_math, only: outerprod
    use mctc_ncoord, only: new_ncoord, cn_count
-   use mctc_wignerseitz, only: wignerseitz_cell, new_wignerseitz_cell
    use multicharge_blas, only: gemm
    use multicharge_ewald, only: ewald_data, ewald_work, get_ewald_setup, &
       & prepare_amat_rec, prepare_damat_rec, prepare_hess_rec, &
@@ -175,10 +174,7 @@ subroutine update(self, mol, error, cache, trans, grad)
          return
       end if
 
-      call new_wignerseitz_cell(cache%wsc, mol, error)
-      if (allocated(error)) return
-
-      call get_ewald_setup(mol, cache%wsc, get_gam_min(self), cache%ewald, error)
+      call get_ewald_setup(mol, get_gam_min(self), cache%ewald, error)
       if (allocated(error)) return
    else
       cache%ewald = ewald_data()
@@ -272,7 +268,7 @@ subroutine get_coulomb_matrix(self, mol, cache)
    end if
 
    if (any(mol%periodic)) then
-      call get_amat_pbc(self, mol, cache%wsc, cache%ewald, cache%amat)
+      call get_amat_pbc(self, mol, cache%ewald, cache%amat)
    else
       call get_amat_0d(self, mol, cache%amat)
    end if
@@ -342,7 +338,7 @@ end function get_gam_min
 
 
 !> Coulomb matrix of Gaussian charges for a 1D, 2D, or 3D periodic structure (Ewald sum)
-subroutine get_amat_pbc(self, mol, wsc, ewald, amat)
+subroutine get_amat_pbc(self, mol, ewald, amat)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -350,17 +346,14 @@ subroutine get_amat_pbc(self, mol, wsc, ewald, amat)
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
 
-   !> Wigner-Seitz cell images
-   type(wignerseitz_cell), intent(in) :: wsc
-
    !> Periodic Ewald geometry and lattice translations
    type(ewald_data), intent(in) :: ewald
 
    !> Coulomb matrix, bordered by the charge constraint
    real(wp), intent(out) :: amat(:, :)
 
-   integer :: iat, jat, izp, jzp, img, ipair, npair
-   real(wp) :: rij(3), vec(3), gam, wsw, dtmp, rtmp, rself, tmp
+   integer :: iat, jat, izp, jzp, ipair, npair
+   real(wp) :: rij(3), gam, dtmp, rtmp, rself, tmp
    real(wp), allocatable :: self_diag(:)
    type(ewald_work) :: work
 
@@ -378,8 +371,8 @@ subroutine get_amat_pbc(self, mol, wsc, ewald, amat)
    ! Every matrix element belongs to one pair; no thread-local matrix is needed.
    npair = mol%nat * (mol%nat + 1) / 2
    !$omp parallel do default(none) schedule(runtime) &
-   !$omp shared(amat, mol, self, wsc, ewald, work, self_diag, npair) &
-   !$omp private(iat, jat, izp, jzp, img, gam, wsw, rij, vec, dtmp, rtmp, tmp)
+   !$omp shared(amat, mol, self, ewald, work, self_diag, npair) &
+   !$omp private(iat, jat, izp, jzp, gam, rij, dtmp, rtmp, tmp)
    do ipair = 1, npair
       iat = int(0.5_wp * (sqrt(8.0_wp * real(ipair, wp) + 1.0_wp) - 1.0_wp))
       if (iat * (iat + 1) / 2 < ipair) iat = iat + 1
@@ -392,17 +385,9 @@ subroutine get_amat_pbc(self, mol, wsc, ewald, amat)
       else
          gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
          rij = mol%xyz(:, jat) - mol%xyz(:, iat)
-         wsw = 1.0_wp / real(wsc%nimg(jat, iat), wp)
-         tmp = 0.0_wp
-         do img = 1, wsc%nimg(jat, iat)
-            vec = rij + wsc%trans(:, wsc%tridx(img, jat, iat))
-            call get_amat_dir(vec, gam, ewald%alpha, ewald%dtrans, dtmp)
-            tmp = tmp + dtmp
-         end do
-         ! Reciprocal sum is invariant under lattice shifts; evaluate once per pair
-         call get_amat_rec(ewald, work, &
-            & rij + wsc%trans(:, wsc%tridx(1, jat, iat)), rtmp)
-         tmp = tmp * wsw + rtmp
+         call get_amat_dir(rij, gam, ewald%alpha, ewald%dtrans, dtmp)
+         call get_amat_rec(ewald, work, rij, rtmp)
+         tmp = dtmp + rtmp
       end if
       amat(jat, iat) = tmp
       amat(iat, jat) = tmp
@@ -469,7 +454,7 @@ subroutine get_coulomb_derivs(self, mol, cache, qvec, dadr, dadL)
    real(wp), intent(out), contiguous :: dadL(:, :, :)
 
    if (any(mol%periodic)) then
-      call get_damat_pbc(self, mol, cache%wsc, cache%ewald, qvec, dadr, dadL)
+      call get_damat_pbc(self, mol, cache%ewald, qvec, dadr, dadL)
    else
       call get_damat_0d(self, mol, qvec, dadr, dadL)
    end if
@@ -549,16 +534,13 @@ end subroutine get_damat_0d
 
 
 !> Coulomb matrix derivatives for a 1D, 2D, or 3D periodic structure (Ewald sum)
-subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL)
+subroutine get_damat_pbc(self, mol, ewald, qvec, dadr, dadL)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
 
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
-
-   !> Wigner-Seitz cell images
-   type(wignerseitz_cell), intent(in) :: wsc
 
    !> Periodic Ewald geometry and lattice translations
    type(ewald_data), intent(in) :: ewald
@@ -572,8 +554,8 @@ subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL)
    !> Derivative of the Coulomb matrix w.r.t. lattice strain
    real(wp), intent(out) :: dadL(:, :, :)
 
-   integer :: iat, jat, izp, jzp, img, ipair, npair
-   real(wp) :: gam, wsw, rij(3), vec(3), ds_self(3, 3)
+   integer :: iat, jat, izp, jzp, ipair, npair
+   real(wp) :: gam, rij(3), ds_self(3, 3)
    real(wp) :: dg(3), ds(3, 3), dgd(3), dsd(3, 3), dgr(3), dsr(3, 3)
    real(wp), allocatable :: self_strain(:, :, :), dadL_local(:, :, :)
    type(ewald_work) :: work
@@ -592,8 +574,8 @@ subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL)
    npair = mol%nat * (mol%nat + 1) / 2
    ! Pair blocks have unique owners; atom-wise sums go to thread-local buffers
    !$omp parallel default(none) &
-   !$omp shared(dadr, dadL, mol, self, wsc, ewald, work, self_strain, qvec, npair) &
-   !$omp private(iat, jat, izp, jzp, ipair, img, gam, wsw, rij, vec, &
+   !$omp shared(dadr, dadL, mol, self, ewald, work, self_strain, qvec, npair) &
+   !$omp private(iat, jat, izp, jzp, ipair, gam, rij, &
    !$omp& dg, ds, dgd, dsd, dgr, dsr) &
    !$omp private(dadL_local)
    allocate(dadL_local(3, 3, mol%nat), source=0.0_wp)
@@ -615,20 +597,10 @@ subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL)
       else
          gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
          rij = mol%xyz(:, jat) - mol%xyz(:, iat)
-         wsw = 1.0_wp / real(wsc%nimg(jat, iat), wp)
-         dg(:) = 0.0_wp
-         ds(:, :) = 0.0_wp
-         do img = 1, wsc%nimg(jat, iat)
-            vec = rij + wsc%trans(:, wsc%tridx(img, jat, iat))
-            call get_damat_dir(vec, gam, ewald%alpha, ewald%dtrans, dgd, dsd)
-            dg = dg + dgd
-            ds = ds + dsd
-         end do
-         ! Reciprocal derivatives are invariant under lattice shifts; evaluate once
-         call get_damat_rec(ewald, work, &
-            & rij + wsc%trans(:, wsc%tridx(1, jat, iat)), dgr, dsr)
-         dg = dg * wsw + dgr
-         ds = ds * wsw + dsr
+         call get_damat_dir(rij, gam, ewald%alpha, ewald%dtrans, dgd, dsd)
+         call get_damat_rec(ewald, work, rij, dgr, dsr)
+         dg = dgd + dgr
+         ds = dsd + dsr
          dadr(:, iat, jat) = -dg * qvec(iat)
          dadr(:, jat, iat) = +dg * qvec(jat)
          dadL_local(:, :, jat) = dadL_local(:, :, jat) + ds * qvec(iat)
@@ -751,7 +723,7 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    ! Coulomb contribution, diagonal blocks are accumulated separately
    allocate(diagonal(3, 3, nat), source=0.0_wp)
    if (any(mol%periodic)) then
-      call add_coulomb_hessian_pbc(self, mol, cache%wsc, cache%ewald, cache%vrhs, &
+      call add_coulomb_hessian_pbc(self, mol, cache%ewald, cache%vrhs, &
          & adj, hessian, diagonal)
    else
       call add_coulomb_hessian_0d(self, mol, cache%vrhs, adj, hessian, diagonal)
@@ -820,7 +792,7 @@ end subroutine add_coulomb_hessian_0d
 
 
 !> Coulomb Hessian blocks for a 1D, 2D, or 3D periodic structure (Ewald sum)
-subroutine add_coulomb_hessian_pbc(self, mol, wsc, ewald, qvec, adj, hessian, &
+subroutine add_coulomb_hessian_pbc(self, mol, ewald, qvec, adj, hessian, &
    & diagonal)
 
    !> Electronegativity equilibration model
@@ -828,9 +800,6 @@ subroutine add_coulomb_hessian_pbc(self, mol, wsc, ewald, qvec, adj, hessian, &
 
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
-
-   !> Wigner-Seitz cell images
-   type(wignerseitz_cell), intent(in) :: wsc
 
    !> Periodic Ewald geometry and lattice translations
    type(ewald_data), intent(in) :: ewald
@@ -847,9 +816,9 @@ subroutine add_coulomb_hessian_pbc(self, mol, wsc, ewald, qvec, adj, hessian, &
    !> Diagonal Cartesian Hessian blocks
    real(wp), intent(inout) :: diagonal(:, :, :)
 
-   integer :: iat, jat, izp, jzp, img, ipair, npair
-   real(wp) :: rij(3), vec(3), box(3, 3), dbox(3, 3), rbox(3, 3)
-   real(wp) :: gam, weight, wsw
+   integer :: iat, jat, izp, jzp, ipair, npair
+   real(wp) :: rij(3), dbox(3, 3), rbox(3, 3)
+   real(wp) :: gam, weight
    type(ewald_work) :: work
 
    call prepare_hess_rec(ewald, work)
@@ -857,9 +826,8 @@ subroutine add_coulomb_hessian_pbc(self, mol, wsc, ewald, qvec, adj, hessian, &
    ! Pairs own their off-diagonal blocks, so only the diagonal is reduced
    npair = mol%nat * (mol%nat + 1) / 2
    !$omp parallel do default(none) schedule(runtime) &
-   !$omp shared(self, mol, wsc, ewald, work, qvec, adj, hessian, npair) &
-   !$omp private(iat, jat, izp, jzp, img, rij, vec, box, dbox, rbox, &
-   !$omp& gam, weight, wsw) &
+   !$omp shared(self, mol, ewald, work, qvec, adj, hessian, npair) &
+   !$omp private(iat, jat, izp, jzp, rij, dbox, rbox, gam, weight) &
    !$omp reduction(+:diagonal)
    do ipair = 1, npair
       iat = int(0.5_wp * (sqrt(8.0_wp * real(ipair, wp) + 1.0_wp) - 1.0_wp))
@@ -871,18 +839,9 @@ subroutine add_coulomb_hessian_pbc(self, mol, wsc, ewald, qvec, adj, hessian, &
       gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
       weight = -(adj(iat) * qvec(jat) + adj(jat) * qvec(iat))
       rij = mol%xyz(:, jat) - mol%xyz(:, iat)
-      wsw = 1.0_wp / real(wsc%nimg(jat, iat), wp)
-      box = 0.0_wp
-      do img = 1, wsc%nimg(jat, iat)
-         vec = rij + wsc%trans(:, wsc%tridx(img, jat, iat))
-         call get_hess_dir(vec, gam, ewald%alpha, ewald%dtrans, dbox)
-         box = box + dbox
-      end do
-      ! Reciprocal Hessian is invariant under lattice shifts; evaluate once
-      call get_hess_rec(ewald, work, &
-         & rij + wsc%trans(:, wsc%tridx(1, jat, iat)), rbox)
-      call add_pair_block(iat, jat, weight * (box * wsw + rbox), hessian, &
-         & diagonal)
+      call get_hess_dir(rij, gam, ewald%alpha, ewald%dtrans, dbox)
+      call get_hess_rec(ewald, work, rij, rbox)
+      call add_pair_block(iat, jat, weight * (dbox + rbox), hessian, diagonal)
    end do
    !$omp end parallel do
 

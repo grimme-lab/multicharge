@@ -34,7 +34,6 @@
 module multicharge_ewald
    use mctc_env, only : error_type, wp
    use mctc_io, only : structure_type
-   use mctc_wignerseitz, only : wignerseitz_cell
    use multicharge_ewald_cutoff, only : get_alpha, get_ewald_geometry, &
       & get_ewald_trans
    use multicharge_ewald_pbc1d, only : get_amat_rec_1d, get_damat_rec_1d, &
@@ -43,6 +42,7 @@ module multicharge_ewald
       & get_hess_rec_2d
    use multicharge_ewald_pbc3d, only : get_rec_weights, get_amat_rec_3d, &
       & get_damat_rec_3d, get_hess_rec_3d
+   use multicharge_lattice, only : get_pair_extent
    implicit none
    private
 
@@ -95,13 +95,10 @@ contains
 
 
 !> Prepare periodic Ewald geometry, splitting parameter, and converged lattice translations
-subroutine get_ewald_setup(mol, wsc, gam, ewald, error)
+subroutine get_ewald_setup(mol, gam, ewald, error)
 
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
-
-   !> Wigner-Seitz cell images of all pairs
-   type(wignerseitz_cell), intent(in) :: wsc
 
    !> Smallest Gaussian charge exponent of all pairs
    real(wp), intent(in) :: gam
@@ -112,8 +109,7 @@ subroutine get_ewald_setup(mol, wsc, gam, ewald, error)
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   integer :: iat, jat, img
-   real(wp) :: vec(3), v_par(3), r2, rmax2
+   real(wp) :: rmax
 
    call get_ewald_geometry(mol%periodic, mol%lattice, ewald%ndim, &
       & ewald%covolume, ewald%axis_vec, error)
@@ -122,35 +118,11 @@ subroutine get_ewald_setup(mol, wsc, gam, ewald, error)
    call get_alpha(mol%periodic, mol%lattice, ewald%alpha, error)
    if (allocated(error)) return
 
-   ! Longest pair displacement projected onto the periodic subspace.
-   ! Perpendicular separation is orthogonal to every lattice translation T,
-   ! so |v + T| <= rcut implies |T| <= rcut + |v_par|.
-   rmax2 = 0.0_wp
-   !$omp parallel do default(none) schedule(runtime) &
-   !$omp shared(mol, wsc, ewald) private(iat, jat, img, vec, v_par, r2) &
-   !$omp reduction(max:rmax2)
-   do iat = 1, mol%nat
-      do jat = 1, iat
-         do img = 1, wsc%nimg(jat, iat)
-            vec = mol%xyz(:, jat) - mol%xyz(:, iat) &
-               & + wsc%trans(:, wsc%tridx(img, jat, iat))
-            select case (ewald%ndim)
-            case (1)
-               r2 = dot_product(vec, ewald%axis_vec)**2
-            case (2)
-               v_par = vec - dot_product(vec, ewald%axis_vec) * ewald%axis_vec
-               r2 = dot_product(v_par, v_par)
-            case default
-               r2 = dot_product(vec, vec)
-            end select
-            rmax2 = max(rmax2, r2)
-         end do
-      end do
-   end do
-   !$omp end parallel do
+   call get_pair_extent(mol, rmax, error)
+   if (allocated(error)) return
 
    call get_ewald_trans(mol%periodic, mol%lattice, ewald%alpha, gam, &
-      & sqrt(rmax2), ewald%dtrans, ewald%rtrans, error)
+      & rmax, ewald%dtrans, ewald%rtrans, error)
 
 end subroutine get_ewald_setup
 

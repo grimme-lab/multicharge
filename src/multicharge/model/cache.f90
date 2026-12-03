@@ -19,7 +19,6 @@
 !> Cache for charge models
 module multicharge_model_cache
    use mctc_env, only : wp
-   use mctc_wignerseitz, only : wignerseitz_cell
    use multicharge_ewald, only : ewald_data
    implicit none
    private
@@ -33,13 +32,10 @@ module multicharge_model_cache
       !> Coordination number array
       real(wp), allocatable :: cn(:)
 
-      !> Wigner-Seitz cell
-      type(wignerseitz_cell) :: wsc
-
       !> Geometry and lattice translations for periodic Ewald summation (EEQ)
       type(ewald_data) :: ewald
 
-      !> Lattice translations within the coordination number cutoff, from update (EEQ-BC)
+      !> Lattice translations within the bond capacitance cutoff (EEQ-BC)
       real(wp), allocatable :: dtrans(:, :)
 
       !> Local charges
