@@ -1700,7 +1700,7 @@ subroutine test_supercell_1d(error)
    if (allocated(error)) return
 
    mol%charge = 1.0_wp
-   call check_supercell_scaling(error, mol, mchrg_model%eeqbc2025, reps_bc, thr2)
+   call check_supercell_scaling(error, mol, mchrg_model%eeqbc2025, reps_bc, thr)
 
 end subroutine test_supercell_1d
 
@@ -1729,7 +1729,7 @@ subroutine test_supercell_2d(error)
    if (allocated(error)) return
 
    mol%charge = -1.0_wp
-   call check_supercell_scaling(error, mol, mchrg_model%eeqbc2025, reps_bc, thr2)
+   call check_supercell_scaling(error, mol, mchrg_model%eeqbc2025, reps_bc, thr)
 
 end subroutine test_supercell_2d
 
@@ -1754,7 +1754,7 @@ subroutine test_supercell_3d(error)
    if (allocated(error)) return
 
    mol%charge = 1.0_wp
-   call check_supercell_scaling(error, mol, mchrg_model%eeqbc2025, reps_bc, thr2)
+   call check_supercell_scaling(error, mol, mchrg_model%eeqbc2025, reps_bc, thr)
 
 end subroutine test_supercell_3d
 
