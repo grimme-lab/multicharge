@@ -59,8 +59,8 @@ subroutine get_charges(mchrg_model, mol, error, qvec, dqdr, dqdL, cache)
    real(wp), intent(out), contiguous, optional :: dqdL(:, :, :)
 
    !> Retain the solution and Cartesian response for add_charge_hessian.
-   !> Recompute after any change to the geometry, charge, or model.
-   type(mchrg_cache), intent(out), optional, target :: cache
+   !> Discarded on entry; a size change always requires a new cache.
+   type(mchrg_cache), intent(inout), optional, target :: cache
 
    type(mchrg_cache), target :: local_cache
    type(mchrg_cache), pointer :: ptr
@@ -72,6 +72,8 @@ subroutine get_charges(mchrg_model, mol, error, qvec, dqdr, dqdL, cache)
    call new_direct_solver(solver, direct_input())
 
    if (present(cache)) then
+      ! Discard state retained from an earlier call
+      cache = local_cache
       ptr => cache
    else
       ptr => local_cache

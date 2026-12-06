@@ -23,11 +23,11 @@
 module multicharge_model
    use multicharge_model_eeq, only : eeq_model, new_eeq_model
    use multicharge_model_eeqbc, only : eeqbc_model, new_eeqbc_model
-   use multicharge_model_type, only : mchrg_model_type
+   use multicharge_model_type, only : mchrg_model_type, write_timings
    implicit none
    private
 
-   public :: mchrg_model_type
+   public :: mchrg_model_type, write_timings
    public :: eeq_model, new_eeq_model
    public :: eeqbc_model, new_eeqbc_model
 

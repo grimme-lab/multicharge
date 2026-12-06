@@ -34,7 +34,7 @@ module multicharge_model_type
    implicit none
    private
 
-   public :: mchrg_model_type
+   public :: mchrg_model_type, write_timings
 
    !> Abstract multicharge model type
    type, abstract :: mchrg_model_type
@@ -188,7 +188,7 @@ contains
 
 !> Solve the charge model equations for the system prepared in the cache
 subroutine solve(self, mol, solver, cache, error, &
-   & energy, gradient, sigma, qvec, dqdr, dqdL, verbosity, unit)
+   & energy, gradient, sigma, qvec, dqdr, dqdL, verbosity, unit, timer)
 
    !> Electronegativity equilibration model
    class(mchrg_model_type), intent(in) :: self
@@ -229,13 +229,17 @@ subroutine solve(self, mol, solver, cache, error, &
    !> Optional output unit
    integer, intent(in), optional :: unit
 
+   !> Optional timer taking the timings; its caller writes the timing section
+   type(timer_type), intent(out), optional, target :: timer
+
    integer :: iat, ndim, print_level, print_unit
    logical :: grad, cpq, qcons
    real(wp) :: lambda
    real(wp), allocatable :: xvec(:), ones(:), qunit(:), qchi(:)
    real(wp), allocatable :: dxdr(:, :, :), dxdL(:, :, :), dadr(:, :, :), dadL(:, :, :)
    real(wp), allocatable :: daqxdr(:, :, :), daqxdL(:, :, :)
-   type(timer_type) :: timer
+   type(timer_type), target :: local_timer
+   type(timer_type), pointer :: tmr
 
    ! Calculate gradient if the respective arrays are present
    grad = present(gradient) .and. present(sigma)
@@ -253,6 +257,12 @@ subroutine solve(self, mol, solver, cache, error, &
    print_unit = output_unit
    if (present(unit)) print_unit = unit
 
+   if (present(timer)) then
+      tmr => timer
+   else
+      tmr => local_timer
+   end if
+
    ! Positive-definite solvers skip the charge constraint
    qcons = .not. solver%need_pos_def
    if (cpq .and. .not. qcons) then
@@ -263,7 +273,7 @@ subroutine solve(self, mol, solver, cache, error, &
    ndim = mol%nat
    if (qcons) ndim = mol%nat + 1
 
-   call timer%push("total")
+   call tmr%push("total")
 
    ! The size of the linear system depends on the solver
    if (allocated(cache%amat)) then
@@ -272,13 +282,13 @@ subroutine solve(self, mol, solver, cache, error, &
    if (.not. allocated(cache%amat)) allocate(cache%amat(ndim, ndim))
 
    ! Setup the linear system
-   call timer%push("setup")
+   call tmr%push("setup")
    call self%get_coulomb_matrix(mol, cache, qcons)
    allocate(xvec(ndim))
    call self%get_xvec(mol, cache, xvec, qcons)
-   call timer%pop
+   call tmr%pop
 
-   call timer%push("solve")
+   call tmr%push("solve")
    if (qcons) then
       if (cpq) then
          ! The inverse matrix is needed for the charge derivatives
@@ -307,7 +317,7 @@ subroutine solve(self, mol, solver, cache, error, &
       cache%vrhs(:mol%nat) = qchi - lambda * qunit
       cache%vrhs(mol%nat + 1) = lambda
    end if
-   call timer%pop
+   call tmr%pop
 
    ! Partial charges if present
    if (present(qvec)) then
@@ -316,26 +326,26 @@ subroutine solve(self, mol, solver, cache, error, &
 
    ! Electrostatic energy
    if (present(energy)) then
-      call timer%push("energy")
+      call tmr%push("energy")
       call symv(cache%amat, cache%vrhs, xvec, alpha=0.5_wp, beta=-1.0_wp, &
          & uplo="l", n=mol%nat)
       energy(:) = energy(:) + cache%vrhs(:mol%nat) * xvec(:mol%nat)
-      call timer%pop
+      call tmr%pop
    end if
 
    ! Allocate and get amat and xvec derivatives
    if (grad .or. cpq) then
-      call timer%push("derivatives")
+      call tmr%push("derivatives")
       allocate(dxdr(3, mol%nat, ndim), dxdL(3, 3, ndim))
       call self%get_xvec_derivs(mol, cache, dxdr, dxdL)
       allocate(dadr(3, mol%nat, ndim), dadL(3, 3, ndim))
       call self%get_coulomb_derivs(mol, cache, cache%vrhs, dadr, dadL)
-      call timer%pop
+      call tmr%pop
    end if
 
    ! Calculate gradients if requested
    if (grad) then
-      call timer%push("gradient")
+      call tmr%push("gradient")
       gradient = 0.0_wp
       call gemv(dadr(:, :, :mol%nat), cache%vrhs(:mol%nat), gradient, &
          & beta=1.0_wp, alpha=0.5_wp)
@@ -345,12 +355,12 @@ subroutine solve(self, mol, solver, cache, error, &
          & beta=1.0_wp, alpha=0.5_wp)
       call gemv(dxdL(:, :, :mol%nat), cache%vrhs(:mol%nat), sigma, &
          & beta=1.0_wp, alpha=-1.0_wp)
-      call timer%pop
+      call tmr%pop
    end if
 
    ! Calculate charge derivatives if requested
    if (cpq) then
-      call timer%push("charge derivatives")
+      call tmr%push("charge derivatives")
       allocate(daqxdr(3, mol%nat, ndim), daqxdL(3, 3, ndim), source=0.0_wp)
       do iat = 1, mol%nat
          daqxdr(:, :, iat) = dxdr(:, :, iat) - dadr(:, :, iat)
@@ -358,11 +368,12 @@ subroutine solve(self, mol, solver, cache, error, &
       end do
       call gemm(daqxdr, cache%ainv(:, :mol%nat), dqdr, alpha=1.0_wp)
       call gemm(daqxdL, cache%ainv(:, :mol%nat), dqdL, alpha=1.0_wp)
-      call timer%pop
+      call tmr%pop
    end if
 
-   call timer%pop
-   if (print_level > 1) call write_timings(print_unit, timer)
+   call tmr%pop
+   if (.not. present(timer) .and. print_level > 1) &
+      & call write_timings(print_unit, tmr)
 
 end subroutine solve
 

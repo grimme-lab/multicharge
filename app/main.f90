@@ -16,11 +16,12 @@
 program main
    use, intrinsic :: iso_fortran_env, only: output_unit, error_unit, input_unit
    use mctc_cutoff, only: get_lattice_points
-   use mctc_env, only : error_type, fatal_error, get_argument, wp
+   use mctc_env, only : error_type, fatal_error, get_argument, timer_type, wp
    use mctc_io, only: structure_type, read_structure, filetype, get_filetype
    use multicharge, only : mchrg_model_type, mchrg_model, mchrg_cache, &
       & new_eeq2019_model, new_eeqbc2025_model, get_multicharge_version, &
-      & write_ascii_model, write_ascii_properties, write_ascii_results
+      & write_ascii_model, write_ascii_properties, write_ascii_results, &
+      & write_timings
    use multicharge_output, only: json_results
    use multicharge_solver, only : new_mchrg_solver, mchrg_solver_type, &
       & mchrg_solver_input, cg_input, direct_input
@@ -44,6 +45,7 @@ program main
    real(wp), allocatable :: dqdr(:, :, :), dqdL(:, :, :)
    real(wp), allocatable :: charge
    integer, allocatable :: verbosity
+   type(timer_type) :: timer
 
    call get_arguments(input, model_id, input_format, egrad, qgrad, charge, &
       & json, solver_input, verbosity, error)
@@ -138,7 +140,7 @@ program main
 
    call model%solve(mol, solver, cache, error, &
       & energy, gradient, sigma, qvec, dqdr, dqdL, &
-      & verbosity=verbosity, unit=output_unit)
+      & verbosity=verbosity, unit=output_unit, timer=timer)
 
    if (allocated(error)) then
       write(error_unit, "(a)") error%message
@@ -156,6 +158,8 @@ program main
       write(output_unit, "(a)") &
          "[Info] JSON dump of results written to '"//json_output//"'"
    end if
+
+   if (verbosity > 1) call write_timings(output_unit, timer)
 
 contains
 
@@ -179,7 +183,7 @@ subroutine help(unit)
       & "Provide the partial charge solver: 'cg' or 'direct' (default)", &
       "-it, -maxiter, --maxiter <int>", "Provide the maximal number of CG iterations", &
       "-acc, --acc <real>", &
-      & "Accuracy of the CG solver (default: 1.0)", &
+      & "Factor scaling the CG residual tolerance of 1.0e-12 (default: 1.0)", &
       "-g, -eg, -grad, --grad, -egrad, --egrad", &
       & "Evaluate molecular energy gradient and virial.", &
       "-qg, -qgrad, --qgrad", "Evaluate molecular charge gradient and virial.", &

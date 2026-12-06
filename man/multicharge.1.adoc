@@ -32,19 +32,19 @@ Provide the partial charge solver: 'cg' or 'direct' (default)
 Provide the maximal number of CG iterations
 
 *-acc, --acc* _real_::
-Accuracy of the CG solver (default: 1.0)
+Factor scaling the CG residual tolerance of 1.0e-12 (default: 1.0)
 
 *-g, -eg, -grad, --grad, -egrad, --egrad*::
-Evaluate molecular energy gradient and virial
+Evaluate molecular energy gradient and virial.
 
 *-qg, -qgrad, --qgrad*::
-Evaluate molecular charge gradient and virial
+Evaluate molecular charge gradient and virial.
 
 *-v, -verbose, --verbose*::
-Show more output
+Show more
 
 *-s, -silent, --silent*::
-Show less output
+Show less
 
 *-j, -json, --json*::
 Provide output in JSON format to the file 'multicharge.json'
