@@ -19,7 +19,7 @@ set(dir "${CMAKE_CURRENT_SOURCE_DIR}")
 list(
   APPEND srcs
   "${dir}/cg.f90"
-  "${dir}/direct.f90"
+  "${dir}/direct.F90"
   "${dir}/type.f90"
 )
 

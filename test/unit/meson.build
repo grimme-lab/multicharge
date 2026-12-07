@@ -51,5 +51,5 @@ tester = executable(
 )
 
 foreach t : tests
-  test(t, tester, args: t, timeout: 120)
+  test(t, tester, args: t)
 endforeach

@@ -16,6 +16,6 @@
 
 srcs += files(
   'cg.f90',
-  'direct.f90',
+  'direct.F90',
   'type.f90',
 )
