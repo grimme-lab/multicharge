@@ -372,8 +372,9 @@ subroutine solve(self, mol, solver, cache, error, &
    end if
 
    call tmr%pop
-   if (.not. present(timer) .and. print_level > 1) &
-      & call write_timings(print_unit, tmr)
+   if (.not. present(timer) .and. print_level > 1) then
+      call write_timings(print_unit, tmr)
+   end if
 
 end subroutine solve
 
