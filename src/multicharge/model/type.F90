@@ -380,13 +380,22 @@ subroutine solve(self, mol, solver, cache, error, &
 
 end subroutine solve
 
-!> Add the Cartesian charge Hessian contracted with fixed weights and lattice.
-!> Ay=x, A^T u=(weights,0): H_ab=u^T(x_ab-A_ab y-A_a y_b-A_b y_a).
+!> Add H_ab = u^T (x_ab - A_ab q - A_a q_b - A_b q_a) with A^T u = (weights, 0)
 subroutine add_charge_hessian(self, mol, error, weights, hessian, cache)
+
+   !> Multicharge model type
    class(mchrg_model_type), intent(in) :: self
+
+   !> Molecular structure data
    type(structure_type), intent(in) :: mol
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
+   !> Atomic weights contracted with the second charge response
    real(wp), intent(in) :: weights(:)
+
+   !> Cartesian Hessian matrix
    real(wp), intent(inout) :: hessian(:, :)
 
    !> Response cache retained by get_charges
@@ -397,24 +406,27 @@ subroutine add_charge_hessian(self, mol, error, weights, hessian, cache)
    real(wp), allocatable :: dadr(:, :, :), dadL(:, :, :)
 
    nat = mol%nat
-   if (size(weights) /= nat .or. any(shape(hessian) /= 3*nat)) then
-      call fatal_error(error, "Invalid dimensions for charge Hessian contraction")
+   if (size(weights) /= nat .or. any(shape(hessian) /= 3 * nat)) then
+      call fatal_error(error, &
+         & "Invalid dimensions for charge Hessian contraction")
       return
    end if
    if (.not. allocated(cache%vrhs) .or. .not. allocated(cache%ainv) &
       & .or. .not. allocated(cache%dqdr) .or. .not. allocated(cache%cn)) then
-      call fatal_error(error, "Charge Hessian requires a response cache from get_charges")
+      call fatal_error(error, &
+         & "Charge Hessian requires a response cache from get_charges")
       return
    end if
    if (size(cache%vrhs) /= nat + 1 .or. any(shape(cache%ainv) /= nat + 1) &
       & .or. any(shape(cache%dqdr) /= [3, nat, nat])) then
-      call fatal_error(error, "Charge response cache has incompatible dimensions")
+      call fatal_error(error, &
+         & "Charge response cache has incompatible dimensions")
       return
    end if
 
-   allocate(adj(nat+1), rhs(nat+1))
+   allocate(adj(nat + 1), rhs(nat + 1))
    rhs(:nat) = weights
-   rhs(nat+1) = 0.0_wp
+   rhs(nat + 1) = 0.0_wp
    call symv(cache%ainv, rhs, adj, uplo="l")
    call self%add_model_hessian(mol, error, cache, adj, hessian)
    if (allocated(error)) return
@@ -424,21 +436,34 @@ subroutine add_charge_hessian(self, mol, error, weights, hessian, cache)
    call self%get_coulomb_derivs(mol, cache, adj, dadr, dadL)
    call add_symmetric_product(reshape(dadr(:, :, :nat), [3 * nat, nat]), &
       & reshape(cache%dqdr, [3 * nat, nat]), hessian, alpha=-1.0_wp)
+
 end subroutine add_charge_hessian
 
 
-!> Concrete models override this curvature contraction when supported.
+!> Model-specific curvature u^T (x_ab - A_ab q), unsupported by default
 subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
+
+   !> Multicharge model type
    class(mchrg_model_type), intent(in) :: self
+
+   !> Molecular structure data
    type(structure_type), intent(in) :: mol
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
    !> Response cache retained by get_charges
    type(mchrg_cache), intent(inout) :: cache
+
+   !> Adjoint vector
    real(wp), intent(in) :: adj(:)
+
+   !> Cartesian Hessian matrix
    real(wp), intent(inout) :: hessian(:, :)
 
-   call fatal_error(error, "Analytical charge Hessian is not implemented for this model")
+   call fatal_error(error, &
+      & "Analytical charge Hessian is not implemented for this model")
+
 end subroutine add_model_hessian
 
 

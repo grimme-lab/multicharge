@@ -58,8 +58,7 @@ subroutine get_charges(mchrg_model, mol, error, qvec, dqdr, dqdL, cache)
    !> Derivative of the partial charges w.r.t. strain deformations
    real(wp), intent(out), contiguous, optional :: dqdL(:, :, :)
 
-   !> Retain the solution and Cartesian response for add_charge_hessian.
-   !> Discarded on entry; a size change always requires a new cache.
+   !> Response cache for add_charge_hessian, discarded on entry
    type(mchrg_cache), intent(inout), optional, target :: cache
 
    type(mchrg_cache), target :: local_cache
@@ -104,13 +103,22 @@ subroutine get_charges(mchrg_model, mol, error, qvec, dqdr, dqdL, cache)
 end subroutine get_charges
 
 
-!> Add sum_i weights(i) d2q_i/dR2, holding weights and lattice fixed.
-!> The cache must come from get_charges with the same structure and model.
+!> Add sum_i weights(i) d2q_i/dR2 using the response cache from get_charges
 subroutine add_charge_hessian(mchrg_model, mol, error, weights, hessian, cache)
+
+   !> Multicharge model
    class(mchrg_model_type), intent(in) :: mchrg_model
+
+   !> Molecular structure data
    type(structure_type), intent(in) :: mol
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
+   !> Atomic weights contracted with the second charge response
    real(wp), intent(in) :: weights(:)
+
+   !> Cartesian Hessian matrix
    real(wp), intent(inout) :: hessian(:, :)
 
    !> Response cache retained by get_charges

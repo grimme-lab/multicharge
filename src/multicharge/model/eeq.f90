@@ -714,7 +714,7 @@ pure subroutine get_damat_dir(rij, gam, alp, trans, dg, ds)
 end subroutine get_damat_dir
 
 
-!> u^T(x_ab - A_ab q), with u and q held fixed
+!> Add the Hessian of u^T (x - A q) at fixed u, q and lattice
 subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
 
    !> Electronegativity equilibration model
@@ -752,8 +752,10 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    do iat = 1, nat
       izp = mol%id(iat)
       c = cache%cn(iat)
-      dEdcn(iat) = adj(iat) * self%kcnchi(izp) * (0.5_wp * c + reg) / (c + reg)**1.5_wp
-      weight = -adj(iat) * self%kcnchi(izp) * (0.25_wp * c + reg) / (c + reg)**2.5_wp
+      dEdcn(iat) = adj(iat) * self%kcnchi(izp) * (0.5_wp * c + reg) &
+         & / (c + reg)**1.5_wp
+      weight = -adj(iat) * self%kcnchi(izp) * (0.25_wp * c + reg) &
+         & / (c + reg)**2.5_wp
       work(:, iat) = weight * dcndr(:, iat)
    end do
    call get_lattice_points(mol%periodic, mol%lattice, self%ncoord%cutoff, trans, &
@@ -776,8 +778,8 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    !$omp shared(nat, hessian, diagonal) private(ii)
    do iat = 1, nat
       ii = 3 * (iat - 1)
-      hessian(ii + 1:ii + 3, ii + 1:ii + 3) = hessian(ii + 1:ii + 3, ii + 1:ii + 3) &
-         & + diagonal(:, :, iat)
+      hessian(ii + 1:ii + 3, ii + 1:ii + 3) = &
+         & hessian(ii + 1:ii + 3, ii + 1:ii + 3) + diagonal(:, :, iat)
    end do
    !$omp end parallel do
 
@@ -808,8 +810,7 @@ subroutine add_coulomb_hessian_0d(self, mol, qvec, adj, hessian, diagonal)
    integer :: iat, jat, izp, jzp, ipair, npair
    real(wp) :: vec(3), r, gam, val, dr, drr, weight
 
-   ! Each pair owns its off-diagonal blocks. Only the diagonal blocks are
-   ! reduced, avoiding a full (3N, 3N) Hessian copy for every OpenMP thread.
+   ! Pairs own their off-diagonal blocks, so only the diagonal is reduced
    npair = mol%nat * (mol%nat + 1) / 2
    !$omp parallel do default(none) schedule(runtime) &
    !$omp shared(self, mol, qvec, adj, hessian, npair) &
@@ -836,7 +837,8 @@ end subroutine add_coulomb_hessian_0d
 
 
 !> Coulomb Hessian blocks for a 1D, 2D, or 3D periodic structure (Ewald sum)
-subroutine add_coulomb_hessian_pbc(self, mol, wsc, ewald, qvec, adj, hessian, diagonal)
+subroutine add_coulomb_hessian_pbc(self, mol, wsc, ewald, qvec, adj, hessian, &
+   & diagonal)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -863,13 +865,13 @@ subroutine add_coulomb_hessian_pbc(self, mol, wsc, ewald, qvec, adj, hessian, di
    real(wp), intent(inout) :: diagonal(:, :, :)
 
    integer :: iat, jat, izp, jzp, img, ipair, npair
-   real(wp) :: rij(3), vec(3), box(3, 3), dbox(3, 3), rbox(3, 3), gam, weight, wsw
+   real(wp) :: rij(3), vec(3), box(3, 3), dbox(3, 3), rbox(3, 3)
+   real(wp) :: gam, weight, wsw
    type(ewald_work) :: work
 
    call prepare_hess_rec(ewald, work)
 
-   ! Each pair owns its off-diagonal blocks. Only the diagonal blocks are
-   ! reduced, avoiding a full (3N, 3N) Hessian copy for every OpenMP thread.
+   ! Pairs own their off-diagonal blocks, so only the diagonal is reduced
    npair = mol%nat * (mol%nat + 1) / 2
    !$omp parallel do default(none) schedule(runtime) &
    !$omp shared(self, mol, wsc, ewald, work, qvec, adj, hessian, npair) &
@@ -896,7 +898,8 @@ subroutine add_coulomb_hessian_pbc(self, mol, wsc, ewald, qvec, adj, hessian, di
       ! Reciprocal Hessian is invariant under lattice shifts; evaluate once
       call get_hess_rec(ewald, work, &
          & rij + wsc%trans(:, wsc%tridx(1, jat, iat)), rbox)
-      call add_pair_block(iat, jat, weight * (box * wsw + rbox), hessian, diagonal)
+      call add_pair_block(iat, jat, weight * (box * wsw + rbox), hessian, &
+         & diagonal)
    end do
    !$omp end parallel do
 
