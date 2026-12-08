@@ -514,7 +514,7 @@ subroutine write_timings(unit, timer)
 
    ttime = timer%get("total")
    write(unit, "(a)") "Timings"
-   write(unit, "(1x, a, a)") "total:                ", format_time(ttime)
+   write(unit, "(1x, a, 16x, a)") "total:", format_time(ttime)
    do it = 1, size(labels)
       stime = timer%get(trim(labels(it)))
       if (stime <= epsilon(0.0_wp)) cycle

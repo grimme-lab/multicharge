@@ -256,7 +256,7 @@ subroutine print_cg_header(unit, verbosity, maxit, tol)
       write(unit, "(a)") "Using Preconditioned Conjugate Gradient Solver"
       write(unit, "(a)")
       write(unit, "(a, 1x, i6)") "Max iterations : ", maxit
-      write(unit, "(a, 1x, es10.2)") "Tolerance      : ", tol
+      write(unit, "(a, 6x, a, 2x, es10.2)") "Tolerance", ":", tol
       write(unit, "(a)") "Preconditioner : Jacobi (Diagonal)"
       write(unit, "(a)") ""
       write(unit, "(2x, a, 6x, a, 8x, a, 6x, a)") &
