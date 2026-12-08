@@ -781,10 +781,10 @@ subroutine eval_ewald_terms(model, mol, cache, qvec, adj, amat, dadr, dadL, &
    real(wp), intent(out) :: amat(:, :)
 
    !> Cartesian derivative of A*q (3, nat, nat + 1)
-   real(wp), intent(out) :: dadr(:, :, :)
+   real(wp), intent(out), contiguous :: dadr(:, :, :)
 
    !> Strain derivative of A*q (3, 3, nat + 1)
-   real(wp), intent(out) :: dadL(:, :, :)
+   real(wp), intent(out), contiguous :: dadL(:, :, :)
 
    !> Adjoint-weighted model Hessian (3*nat, 3*nat)
    real(wp), intent(out) :: hess(:, :)
