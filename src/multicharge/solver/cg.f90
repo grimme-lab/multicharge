@@ -83,7 +83,7 @@ subroutine new_cg_solver(self, input, error)
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   self%need_pos_def = .true.
+   self%need_uncons = .true.
 
    if (allocated(input%cgmiter)) then
       self%cgmiter = input%cgmiter
@@ -232,7 +232,7 @@ subroutine solve(self, amat, xvec, vrhs, error, ainv)
       call axpy(xvec=precres, yvec=dir, alpha=1.0_wp)
    end do
 
-   call print_cg_convergence(self%unit, self%verbosity, it, sqrt(resnorm))
+   call print_cg_convergence(self%unit, self%verbosity, it, resnorm)
 
 end subroutine solve
 

@@ -582,7 +582,7 @@ subroutine test_dadr(error, mol, model)
    call new_cg_test_solver(mol, model, tol, maxiter, verbosity, solver, error)
    if (allocated(error)) return
    ! The direct solver includes the charge constraint
-   if (.not. solver%need_pos_def) ndim = mol%nat + 1
+   if (.not. solver%need_uncons) ndim = mol%nat + 1
 
    allocate(cache)
 
@@ -714,7 +714,7 @@ subroutine test_dadL(error, mol, model)
    call new_cg_test_solver(mol, model, tol, maxiter, verbosity, solver, error)
    if (allocated(error)) return
    ! The direct solver includes the charge constraint
-   if (.not. solver%need_pos_def) ndim = mol%nat + 1
+   if (.not. solver%need_uncons) ndim = mol%nat + 1
 
    allocate(cache)
 

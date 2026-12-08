@@ -69,7 +69,7 @@ subroutine new_direct_solver(self, input)
    !> Direct solver configuration
    type(direct_input), intent(in) :: input
 
-   self%need_pos_def = .false.
+   self%need_uncons = .false.
 
    if (allocated(input%verbosity)) then
       self%verbosity = input%verbosity

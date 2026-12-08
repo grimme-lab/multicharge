@@ -1128,9 +1128,9 @@ subroutine test_solver_factory(error)
    if (allocated(error)) return
    select type (solver)
    type is (cg_solver)
-      if (.not. solver%need_pos_def) then
+      if (.not. solver%need_uncons) then
          call test_failed(error, &
-            & "CG solver does not require a positive-definite matrix")
+            & "CG solver must solve the unconstrained systems")
          return
       end if
    class default
@@ -1142,9 +1142,9 @@ subroutine test_solver_factory(error)
    if (allocated(error)) return
    select type (solver)
    type is (direct_solver)
-      if (solver%need_pos_def) then
+      if (solver%need_uncons) then
          call test_failed(error, &
-            & "Direct solver requires a positive-definite matrix")
+            & "Direct solver must solve the bordered system")
       end if
    class default
       call test_failed(error, "Factory did not construct a direct solver")

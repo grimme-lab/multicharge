@@ -27,8 +27,8 @@ module multicharge_solver_type
 
    !> Abstract base type for multicharge solvers
    type, abstract :: mchrg_solver_type
-      !> Whether the solver requires a positive-definite matrix
-      logical :: need_pos_def = .false.
+      !> Whether the solver requires the unconstrained systems instead of the bordered one
+      logical :: need_uncons = .false.
    contains
       !> Solve the linear system
       procedure(solve), deferred :: solve

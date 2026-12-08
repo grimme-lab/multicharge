@@ -263,8 +263,8 @@ subroutine solve(self, mol, solver, cache, error, &
       tmr => local_timer
    end if
 
-   ! Positive-definite solvers skip the charge constraint
-   qcons = .not. solver%need_pos_def
+   ! Solvers of the unconstrained systems apply the charge constraint afterwards
+   qcons = .not. solver%need_uncons
    if (cpq .and. .not. qcons) then
       call fatal_error(error, "Charge derivatives require the inverse "//&
          & "matrix, which is not available with an iterative solver")
