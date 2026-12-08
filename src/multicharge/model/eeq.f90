@@ -714,7 +714,7 @@ pure subroutine get_damat_dir(rij, gam, alp, trans, dg, ds)
 end subroutine get_damat_dir
 
 
-!> Add the Hessian of u^T (x - A q) at fixed u, q and lattice
+!> Add the explicit Hessian at fixed adjoint, charges and lattice
 subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
 
    !> Electronegativity equilibration model

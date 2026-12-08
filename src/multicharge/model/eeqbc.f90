@@ -73,7 +73,7 @@ module multicharge_model_eeqbc
       !> Calculate derivatives of EN vector
       procedure :: get_xvec_derivs
 
-      !> Add u^T (x_ab - A_ab q) at fixed lattice
+      !> Add the explicit Hessian at fixed lattice
       procedure :: add_model_hessian
 
       !> Calculate constraint matrix (molecular)
@@ -210,7 +210,7 @@ subroutine new_eeqbc_model(self, mol, error, chi, rad, &
 end subroutine new_eeqbc_model
 
 
-!> Update coordination numbers and local charges, set up the Wigner-Seitz cell
+!> Update the model cache
 subroutine update(self, mol, error, cache, trans, grad)
 
    !> Bond capacitor electronegativity equilibration model
@@ -301,7 +301,7 @@ subroutine update(self, mol, error, cache, trans, grad)
 end subroutine update
 
 
-!> Evaluate the right-hand side (electronegativity vector)
+!> Evaluate the electronegativity vector
 subroutine get_xvec(self, mol, cache, xvec, qcons)
 
    !> Bond capacitor electronegativity equilibration model
@@ -386,17 +386,16 @@ subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
 
    ! Leave uninitialized for first-touch locality; the parallel loop sets all slices
    allocate(dtmpdr(3, mol%nat, mol%nat), dtmpdL(3, 3, mol%nat))
+   dtmpdr = 0.0_wp
+   dtmpdL = 0.0_wp
+   dxdL = 0.0_wp
+   dxdr = 0.0_wp
 
    !$omp parallel do default(none) schedule(runtime) &
    !$omp& shared(mol, self, cache, dxdr, dxdL, dtmpdr, dtmpdL) &
    !$omp& private(iat, izp)
    do iat = 1, mol%nat
       izp = mol%id(iat)
-
-      ! Zero intent(out) arrays for first-touch locality and intent(inout) gemm
-      dxdr(:, :, iat) = 0.0_wp
-      dxdL(:, :, iat) = 0.0_wp
-
       ! CN and effective charge derivative
       dtmpdr(:, :, iat) = self%kcnchi(izp) * cache%dcndr(:, :, iat) &
          & + self%kqchi(izp) * cache%dqlocdr(:, :, iat)
@@ -404,12 +403,6 @@ subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
          & + self%kqchi(izp) * cache%dqlocdL(:, :, iat)
    end do
    !$omp end parallel do
-
-   ! The charge constraint is geometry independent
-   if (size(dxdr, 3) > mol%nat) then
-      dxdr(:, :, mol%nat + 1) = 0.0_wp
-      dxdL(:, :, mol%nat + 1) = 0.0_wp
-   end if
 
    call gemm(dtmpdr, cache%cmat, dxdr(:, :, :mol%nat))
    call gemm(dtmpdL, cache%cmat, dxdL(:, :, :mol%nat))
@@ -520,7 +513,7 @@ subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
 end subroutine get_xvec_derivs
 
 
-!> Add the Hessian of u^T (x - A q) at fixed u, q and lattice
+!> Add the explicit Hessian at fixed adjoint, charges and lattice
 subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
 
    !> Bond capacitor electronegativity equilibration model
@@ -717,7 +710,6 @@ subroutine get_amat_0d(self, mol, cn, qloc, cmat, amat)
    integer :: iat, jat, izp, jzp
    real(wp) :: vec(3), r2, gam2, tmp, norm_cn, radi, radj
 
-   ! Each iat iteration owns the off-diagonal pairs (jat < iat) and diagonal (iat, iat)
    !$omp parallel do default(none) schedule(guided) &
    !$omp& shared(amat, mol, self, cn, qloc, cmat) &
    !$omp& private(iat, izp, jat, jzp, gam2, vec, r2, tmp, norm_cn, radi, radj)
@@ -779,7 +771,6 @@ subroutine get_amat_3d(self, mol, wsc, dtrans, cn, qloc, cmat, amat)
    real(wp) :: rij(3), vec(3), gam, dtmp, tmp, capi, capj, radi, radj, norm_cn
    real(wp) :: rvdw, wsw
 
-   ! Each iat iteration owns the off-diagonal pairs (jat < iat) and diagonal (iat, iat)
    !$omp parallel do default(none) schedule(guided) &
    !$omp& shared(amat, cmat, mol, cn, qloc, self, wsc, dtrans) &
    !$omp& private(iat, izp, jat, jzp, img, gam, rij, vec, dtmp, tmp, norm_cn) &
@@ -1405,15 +1396,11 @@ subroutine get_cmat_0d(self, mol, cmat)
 
    integer :: iat, jat, izp, jzp
    real(wp) :: vec(3), rvdw, tmp, capi, capj, r1
-   real(wp), allocatable :: cdiag(:)
 
-   allocate(cdiag(mol%nat), source=0.0_wp)
-
-   ! Off-diagonal pairs (jat < iat) have a unique owner; reduce only the 1D diagonal
    !$omp parallel default(none) &
-   !$omp& shared(cmat, cdiag, mol, self) &
+   !$omp& shared(cmat, mol, self) &
    !$omp& private(iat, izp, jat, jzp, vec, r1, rvdw, tmp, capi, capj)
-   !$omp do schedule(guided) reduction(+:cdiag)
+   !$omp do schedule(guided)
    do iat = 1, mol%nat
       izp = mol%id(iat)
       capi = self%cap(izp)
@@ -1429,15 +1416,13 @@ subroutine get_cmat_0d(self, mol, cmat)
          ! Off-diagonal elements
          cmat(jat, iat) = -tmp
          cmat(iat, jat) = -tmp
-         ! Diagonal elements
-         cdiag(iat) = cdiag(iat) + tmp
-         cdiag(jat) = cdiag(jat) + tmp
       end do
    end do
    !$omp end do
+   ! Diagonal elements as negative sum over the contiguous off-diagonal column
    !$omp do schedule(static)
    do iat = 1, mol%nat
-      cmat(iat, iat) = cdiag(iat)
+      cmat(iat, iat) = -sum(cmat(:iat - 1, iat)) - sum(cmat(iat + 1:, iat))
    end do
    !$omp end do
    !$omp end parallel
@@ -1465,15 +1450,11 @@ subroutine get_cmat_3d(self, mol, wsc, dtrans, cmat)
 
    integer :: iat, jat, izp, jzp, img
    real(wp) :: rij(3), vec(3), rvdw, tmp, csum, capi, capj, wsw
-   real(wp), allocatable :: cdiag(:)
 
-   allocate(cdiag(mol%nat), source=0.0_wp)
-
-   ! Off-diagonal pairs (jat < iat) have a unique owner; reduce only the 1D diagonal
    !$omp parallel default(none) &
-   !$omp& shared(cmat, cdiag, mol, self, wsc, dtrans) &
+   !$omp& shared(cmat, mol, self, wsc, dtrans) &
    !$omp& private(iat, izp, jat, jzp, img, rij, vec, rvdw, tmp, csum, capi, capj, wsw)
-   !$omp do schedule(guided) reduction(+:cdiag)
+   !$omp do schedule(guided)
    do iat = 1, mol%nat
       izp = mol%id(iat)
       capi = self%cap(izp)
@@ -1495,9 +1476,6 @@ subroutine get_cmat_3d(self, mol, wsc, dtrans, cmat)
          ! Off-diagonal elements
          cmat(jat, iat) = -csum
          cmat(iat, jat) = -csum
-         ! Diagonal elements
-         cdiag(iat) = cdiag(iat) + csum
-         cdiag(jat) = cdiag(jat) + csum
       end do
 
       ! Diagonal capacitance (interaction with images)
@@ -1509,12 +1487,14 @@ subroutine get_cmat_3d(self, mol, wsc, dtrans, cmat)
          call get_cpair_dir(self%kbc, vec, dtrans, rvdw, capi, capi, tmp)
          csum = csum + tmp
       end do
-      cdiag(iat) = cdiag(iat) + csum * wsw
+      cmat(iat, iat) = csum * wsw
    end do
    !$omp end do
+   ! Add the negative sum over the contiguous off-diagonal column
    !$omp do schedule(static)
    do iat = 1, mol%nat
-      cmat(iat, iat) = cdiag(iat)
+      cmat(iat, iat) = cmat(iat, iat) - sum(cmat(:iat - 1, iat)) &
+         & - sum(cmat(iat + 1:, iat))
    end do
    !$omp end do
    !$omp end parallel
@@ -1523,7 +1503,7 @@ end subroutine get_cmat_3d
 
 
 !> Bond capacitance of an atom pair at a given distance
-subroutine get_cpair(kbc, cpair, r1, rvdw, capi, capj)
+pure subroutine get_cpair(kbc, cpair, r1, rvdw, capi, capj)
 
    !> Exponent of error function in bond capacitance
    real(wp), intent(in) :: kbc
@@ -1592,7 +1572,7 @@ end subroutine get_cpair_dir
 
 
 !> Derivatives of the bond capacitance of an atom pair
-subroutine get_dcpair(kbc, vec, rvdw, capi, capj, dgpair, dspair)
+pure subroutine get_dcpair(kbc, vec, rvdw, capi, capj, dgpair, dspair)
 
    !> Exponent of error function in bond capacitance
    real(wp), intent(in) :: kbc
@@ -1647,16 +1627,13 @@ subroutine get_dcmat_0d(self, mol, dcdr, dcdL)
 
    integer :: iat, jat, izp, jzp
    real(wp) :: vec(3), rvdw, dG(3), dS(3, 3), capi, capj
-   real(wp), allocatable :: dcdiag(:, :)
 
-   allocate(dcdiag(3, mol%nat), source=0.0_wp)
    dcdL(:, :, :) = 0.0_wp
 
-   ! Off-diagonal pairs (jat < iat) have a unique owner; reduce only O(N) terms
    !$omp parallel default(none) &
-   !$omp& shared(dcdr, dcdL, dcdiag, mol, self) &
+   !$omp& shared(dcdr, dcdL, mol, self) &
    !$omp& private(iat, izp, jat, jzp, vec, rvdw, dG, dS, capi, capj)
-   !$omp do schedule(guided) reduction(+:dcdiag, dcdL)
+   !$omp do schedule(guided) reduction(+:dcdL)
    do iat = 1, mol%nat
       izp = mol%id(iat)
       capi = self%cap(izp)
@@ -1671,17 +1648,16 @@ subroutine get_dcmat_0d(self, mol, dcdr, dcdL)
          ! Off-diagonal elements
          dcdr(:, iat, jat) = +dG
          dcdr(:, jat, iat) = -dG
-         ! Diagonal elements
-         dcdiag(:, iat) = dcdiag(:, iat) - dG
-         dcdiag(:, jat) = dcdiag(:, jat) + dG
          dcdL(:, :, iat) = dcdL(:, :, iat) + dS
          dcdL(:, :, jat) = dcdL(:, :, jat) + dS
       end do
    end do
    !$omp end do
+   ! Diagonal elements as sum over the contiguous antisymmetric column
    !$omp do schedule(static)
    do iat = 1, mol%nat
-      dcdr(:, iat, iat) = dcdiag(:, iat)
+      dcdr(:, iat, iat) = sum(dcdr(:, :iat - 1, iat), dim=2) &
+         & + sum(dcdr(:, iat + 1:, iat), dim=2)
    end do
    !$omp end do
    !$omp end parallel
@@ -1713,17 +1689,14 @@ subroutine get_dcmat_3d(self, mol, wsc, dtrans, dcdr, dcdL)
    integer :: iat, jat, izp, jzp, img
    real(wp) :: rij(3), vec(3), rvdw, dG(3), dS(3, 3), dG_sum(3), dS_sum(3, 3)
    real(wp) :: capi, capj, wsw
-   real(wp), allocatable :: dcdiag(:, :)
 
-   allocate(dcdiag(3, mol%nat), source=0.0_wp)
    dcdL(:, :, :) = 0.0_wp
 
-   ! Off-diagonal pairs (jat < iat) have a unique owner; reduce only O(N) terms
    !$omp parallel default(none) &
-   !$omp& shared(dcdr, dcdL, dcdiag, mol, self, dtrans, wsc) &
+   !$omp& shared(dcdr, dcdL, mol, self, dtrans, wsc) &
    !$omp& private(iat, izp, jat, jzp, img, rij, vec, rvdw, dG, dS, &
    !$omp& dG_sum, dS_sum, capi, capj, wsw)
-   !$omp do schedule(guided) reduction(+:dcdiag, dcdL)
+   !$omp do schedule(guided) reduction(+:dcdL)
    do iat = 1, mol%nat
       izp = mol%id(iat)
       capi = self%cap(izp)
@@ -1748,9 +1721,6 @@ subroutine get_dcmat_3d(self, mol, wsc, dtrans, dcdr, dcdL)
          ! Off-diagonal elements
          dcdr(:, iat, jat) = +dG_sum
          dcdr(:, jat, iat) = -dG_sum
-         ! Diagonal elements
-         dcdiag(:, iat) = dcdiag(:, iat) - dG_sum
-         dcdiag(:, jat) = dcdiag(:, jat) + dG_sum
          dcdL(:, :, jat) = dcdL(:, :, jat) + dS_sum
          dcdL(:, :, iat) = dcdL(:, :, iat) + dS_sum
       end do
@@ -1768,9 +1738,11 @@ subroutine get_dcmat_3d(self, mol, wsc, dtrans, dcdr, dcdL)
       dcdL(:, :, iat) = dcdL(:, :, iat) + dS_sum * wsw
    end do
    !$omp end do
+   ! Diagonal elements as sum over the contiguous antisymmetric column
    !$omp do schedule(static)
    do iat = 1, mol%nat
-      dcdr(:, iat, iat) = dcdiag(:, iat)
+      dcdr(:, iat, iat) = sum(dcdr(:, :iat - 1, iat), dim=2) &
+         & + sum(dcdr(:, iat + 1:, iat), dim=2)
    end do
    !$omp end do
    !$omp end parallel

@@ -63,7 +63,7 @@ module multicharge_model_type
       procedure :: solve
       !> Contract the second charge response with fixed atomic weights
       procedure :: add_charge_hessian
-      !> Model-specific curvature u^T (x_ab - A_ab q)
+      !> Model-specific explicit Hessian
       procedure :: add_model_hessian
       !> Calculate local charges from electronegativity weighted CN
       procedure :: local_charge
@@ -428,10 +428,12 @@ subroutine add_charge_hessian(self, mol, error, weights, hessian, cache)
    rhs(:nat) = weights
    rhs(nat + 1) = 0.0_wp
    call symv(cache%ainv, rhs, adj, uplo="l")
+   ! Explicit Hessian: second derivatives of x and A at fixed adjoint and charges
    call self%add_model_hessian(mol, error, cache, adj, hessian)
    if (allocated(error)) return
 
-   ! Reuse the first derivative action with the adjoint in place of the charges
+   ! Implicit Hessian: response of the charges to the geometry, dq/dr,
+   ! contracted with the adjoint derivative
    allocate(dadr(3, nat, nat + 1), dadL(3, 3, nat + 1))
    call self%get_coulomb_derivs(mol, cache, adj, dadr, dadL)
    call add_symmetric_product(reshape(dadr(:, :, :nat), [3 * nat, nat]), &
@@ -440,7 +442,7 @@ subroutine add_charge_hessian(self, mol, error, weights, hessian, cache)
 end subroutine add_charge_hessian
 
 
-!> Model-specific curvature u^T (x_ab - A_ab q), unsupported by default
+!> Model-specific explicit Hessian, unsupported by default
 subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
 
    !> Multicharge model type
