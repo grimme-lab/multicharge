@@ -119,6 +119,7 @@ subroutine new_eeq_model(self, mol, error, chi, rad, eta, kcnchi, &
    !> Maximum CN cutoff for CN
    real(wp), intent(in), optional :: cn_max
 
+   self%id = 1
    self%chi = chi
    self%rad = rad
    self%eta = eta

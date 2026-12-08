@@ -41,7 +41,13 @@ subroutine write_ascii_model(unit, mol, model)
    integer :: isp
    real(wp), parameter :: sqrt2pi = sqrt(2.0_wp/pi)
 
-   write(unit, '(a, ":")') "Charge model parameter"
+   if (model%id == 1) then
+      write(unit, '(a, ":")') "EEQ 2019 charge model parameters"
+   else if (model%id == 2) then
+      write(unit, '(a, ":")') "EEQBC 2025 charge model parameters"
+   else
+      write(unit, '(a, ":")') "Unknown charge model parameters"
+   end if
    write(unit, '(54("-"))')
    write(unit, "(a4,5x,*(1x,a10))") "Z", "chi/Eh", "kcn_chi/Eh", "eta/Eh", "rad/AA"
    write(unit, '(54("-"))')
