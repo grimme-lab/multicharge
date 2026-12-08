@@ -59,6 +59,7 @@ subroutine collect_solver(testsuite)
       & new_unittest("cg-verbosity", test_cg_verbosity), &
       & new_unittest("cg-laplacian", test_cg_laplacian), &
       & new_unittest("cg-preconditioner", test_cg_preconditioner), &
+      & new_unittest("cg-small-rhs", test_cg_small_rhs), &
       & new_unittest("direct-inverse", test_direct_inverse), &
       & new_unittest("direct-singular", test_direct_singular), &
       & new_unittest("direct-verbosity", test_direct_verbosity), &
@@ -905,6 +906,88 @@ subroutine test_cg_preconditioner(error)
    end if
 
 end subroutine test_cg_preconditioner
+
+
+!> Test: CG converges to the requested relative tolerance for a tiny RHS
+!> and exhibits scale-invariant behavior
+subroutine test_cg_small_rhs(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   integer, parameter :: n = 2
+   real(wp), parameter :: scale = 1.0e-20_wp
+   real(wp), parameter :: tol = 1.0e-12_wp
+   real(wp) :: amat(n, n), xvec(n), xvec_small(n)
+   real(wp) :: vrhs(n), vrhs_small(n), expected(n), expected_small(n)
+   real(wp) :: rel_res, rel_res_small
+   type(cg_input) :: input
+   type(cg_solver) :: solver
+
+   amat = reshape([2.0_wp, 1.0_wp, &
+      & 1.0_wp, 2.0_wp], [n, n])
+   xvec = [1.0_wp, 0.0_wp]
+   expected = [2.0_wp / 3.0_wp, -1.0_wp / 3.0_wp]
+
+   xvec_small = scale * xvec
+   expected_small = scale * expected
+
+   input%cgtol = tol
+   call new_cg_solver(solver, input, error)
+   if (allocated(error)) return
+
+   call solver%solve(amat=amat, xvec=xvec, vrhs=vrhs, error=error)
+   if (allocated(error)) return
+
+   rel_res = norm2(matmul(amat, vrhs) - xvec) / norm2(xvec)
+   if (rel_res > tol) then
+      call test_failed(error, &
+         & "CG relative residual exceeds tolerance for normal-sized RHS")
+      print '("Relative residual: ", es12.4)', rel_res
+      return
+   end if
+
+   if (any(abs(vrhs - expected) > thr)) then
+      call test_failed(error, "CG solution differs from exact solution")
+      print "(a)", "Solution:"
+      print "(2es21.14)", vrhs
+      print "(a)", "Expected:"
+      print "(2es21.14)", expected
+      return
+   end if
+
+   call solver%solve(amat=amat, xvec=xvec_small, vrhs=vrhs_small, error=error)
+   if (allocated(error)) return
+
+   rel_res_small = norm2(matmul(amat, vrhs_small) - xvec_small) &
+      & / norm2(xvec_small)
+   if (rel_res_small > tol) then
+      call test_failed(error, &
+         & "CG relative residual exceeds tolerance for small RHS")
+      print '("Relative residual: ", es12.4)', rel_res_small
+      return
+   end if
+
+   if (any(abs(vrhs_small - expected_small) > thr * scale)) then
+      call test_failed(error, &
+         & "CG solution differs from exact solution for small RHS")
+      print "(a)", "Solution:"
+      print "(2es21.14)", vrhs_small
+      print "(a)", "Expected:"
+      print "(2es21.14)", expected_small
+      return
+   end if
+
+   if (any(abs(vrhs_small - scale * vrhs) > thr * scale)) then
+      call test_failed(error, &
+         & "CG solution is not scale-invariant with respect to RHS scaling")
+      print "(a)", "Scaled solution:"
+      print "(2es21.14)", vrhs_small
+      print "(a)", "Reference scaled solution:"
+      print "(2es21.14)", scale * vrhs
+   end if
+
+end subroutine test_cg_small_rhs
 
 
 !> Test: The direct solver returns the inverse only on request

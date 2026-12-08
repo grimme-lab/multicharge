@@ -173,13 +173,19 @@ subroutine solve(self, amat, xvec, vrhs, error, ainv)
    dir(:) = precres
 
    ! Converge the residual relative to the right-hand side
-   tol_square = self%cgtol**2
-   xvecnorm = dot(xvec, xvec)
-   if (xvecnorm < tol_square) xvecnorm = 1.0_wp
-   resnorm = dot(res, res)
-   resdot_old = dot(res, precres)
-   converged = resnorm / xvecnorm <= tol_square
+   xvecnorm = norm2(xvec)
+   resnorm = norm2(res)
 
+   if (xvecnorm > 0.0_wp) then
+      rel_resnorm = resnorm / xvecnorm
+      converged = resnorm / xvecnorm <= self%cgtol
+   else
+      ! Exactly zero RHS: the zero initial guess is already a solution
+      converged = resnorm == 0.0_wp
+      rel_resnorm = resnorm
+   end if
+
+   resdot_old = dot(res, precres)
    call print_cg_header(self%unit, self%verbosity, self%cgmiter, self%cgtol)
 
    it = 0
@@ -205,11 +211,16 @@ subroutine solve(self, amat, xvec, vrhs, error, ainv)
       call axpy(xvec=dir, yvec=vrhs, alpha=step)
       call axpy(xvec=adir, yvec=res, alpha=-step)
 
-      resnorm = dot(res, res)
-      rel_resnorm = resnorm / xvecnorm
-      call print_cg_iteration(self%unit, self%verbosity, it, sqrt(resnorm), step, &
-         & sqrt(rel_resnorm))
-      converged = rel_resnorm <= tol_square
+      resnorm = norm2(res)
+      if (xvecnorm > 0.0_wp) then
+         rel_resnorm = resnorm / xvecnorm
+         converged = rel_resnorm <= self%cgtol
+      else
+         converged = resnorm == 0.0_wp
+         rel_resnorm = resnorm
+      end if
+      call print_cg_iteration(self%unit, self%verbosity, it, resnorm, step, &
+         & rel_resnorm)
       if (converged) exit
 
       ! Update the search direction with the preconditioned residual
