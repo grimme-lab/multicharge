@@ -172,7 +172,6 @@ subroutine new_eeqbc_model(self, mol, error, chi, rad, &
    !> Exponent of the distance normalization
    real(wp), intent(in), optional :: norm_exp
 
-   self%id = 2
    self%chi = chi
    self%rad = rad
    self%eta = eta

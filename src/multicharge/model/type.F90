@@ -34,12 +34,10 @@ module multicharge_model_type
    implicit none
    private
 
-   public :: mchrg_model_type, write_timings
+   public :: mchrg_model_type
 
    !> Abstract multicharge model type
    type, abstract :: mchrg_model_type
-      !> Model type identifier
-      integer :: id
       !> Electronegativity
       real(wp), allocatable :: chi(:)
       !> Charge width
@@ -190,7 +188,7 @@ contains
 
 !> Solve the charge model equations for the system prepared in the cache
 subroutine solve(self, mol, solver, cache, error, &
-   & energy, gradient, sigma, qvec, dqdr, dqdL, verbosity, unit, timer)
+   & energy, gradient, sigma, qvec, dqdr, dqdL, verbosity, unit)
 
    !> Electronegativity equilibration model
    class(mchrg_model_type), intent(in) :: self
@@ -231,17 +229,13 @@ subroutine solve(self, mol, solver, cache, error, &
    !> Optional output unit
    integer, intent(in), optional :: unit
 
-   !> Optional timer taking the timings; its caller writes the timing section
-   type(timer_type), intent(out), optional, target :: timer
-
    integer :: iat, ndim, print_level, print_unit
    logical :: grad, cpq, qcons
    real(wp) :: lambda
    real(wp), allocatable :: xvec(:), ones(:), qunit(:), qchi(:)
    real(wp), allocatable :: dxdr(:, :, :), dxdL(:, :, :), dadr(:, :, :), dadL(:, :, :)
    real(wp), allocatable :: daqxdr(:, :, :), daqxdL(:, :, :)
-   type(timer_type), target :: local_timer
-   type(timer_type), pointer :: tmr
+   type(timer_type) :: tmr
 
    ! Calculate gradient if the respective arrays are present
    grad = present(gradient) .and. present(sigma)
@@ -258,12 +252,6 @@ subroutine solve(self, mol, solver, cache, error, &
    if (present(verbosity)) print_level = verbosity
    print_unit = output_unit
    if (present(unit)) print_unit = unit
-
-   if (present(timer)) then
-      tmr => timer
-   else
-      tmr => local_timer
-   end if
 
    ! Solvers of the unconstrained systems apply the charge constraint afterwards
    qcons = .not. solver%need_uncons
@@ -374,9 +362,7 @@ subroutine solve(self, mol, solver, cache, error, &
    end if
 
    call tmr%pop
-   if (.not. present(timer) .and. print_level > 1) then
-      call write_timings(print_unit, tmr)
-   end if
+   if (print_level > 1) call write_timings(print_unit, tmr)
 
 end subroutine solve
 

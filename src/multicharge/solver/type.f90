@@ -29,6 +29,10 @@ module multicharge_solver_type
    type, abstract :: mchrg_solver_type
       !> Whether the solver requires the unconstrained systems instead of the bordered one
       logical :: need_uncons = .false.
+      !> Output verbosity
+      integer :: verbosity
+      !> Output unit
+      integer :: unit
    contains
       !> Solve the linear system
       procedure(solve), deferred :: solve
@@ -63,6 +67,10 @@ module multicharge_solver_type
 
    !> Abstract base type for solver configuration
    type, abstract :: mchrg_solver_input
+      !> Output verbosity
+      integer, allocatable :: verbosity
+      !> Output unit
+      integer, allocatable :: unit
    end type mchrg_solver_input
 
 

@@ -13,20 +13,16 @@
 ! See the License for the specific language governing permissions and
 ! limitations under the License.
 
-!> @file multicharge/solver/direct.F90
+!> @file multicharge/solver/direct.f90
 !> Provides implementation of the direct solver using LAPACK
 !> for symmetric indefinite systems
-
-#ifndef IK
-#define IK i4
-#endif
 
 !> Direct linear system solver
 module multicharge_solver_direct
    use, intrinsic :: iso_fortran_env, only : output_unit
-   use mctc_env, only : error_type, fatal_error, wp, ik => IK
+   use mctc_env, only : error_type, fatal_error, wp
    use multicharge_blas, only : symv
-   use multicharge_lapack, only : sytrf, sytri, sytrs
+   use multicharge_lapack, only : ik, sytrf, sytri, sytrs
    use multicharge_solver_type, only : mchrg_solver_input, mchrg_solver_type
    implicit none
    private
@@ -36,18 +32,10 @@ module multicharge_solver_direct
 
    !> Input configuration for the direct solver
    type, extends(mchrg_solver_input) :: direct_input
-      !> Output verbosity
-      integer, allocatable :: verbosity
-      !> Output unit
-      integer, allocatable :: unit
    end type direct_input
 
    !> Direct LAPACK solver for symmetric indefinite systems
    type, extends(mchrg_solver_type) :: direct_solver
-      !> Output verbosity
-      integer :: verbosity
-      !> Output unit
-      integer :: unit
    contains
       !> Solve the linear system directly
       procedure :: solve

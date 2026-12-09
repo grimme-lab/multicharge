@@ -33,9 +33,7 @@ module multicharge_blas
    !> where alpha is a scalar and x and y are vectors.
    interface axpy
       module procedure :: mchrg_saxpy
-      module procedure :: mchrg_caxpy
       module procedure :: mchrg_daxpy
-      module procedure :: mchrg_zaxpy
    end interface axpy
 
    !> Performs the vector operation
@@ -45,11 +43,7 @@ module multicharge_blas
    !> where alpha is a scalar and x is a vector.
    interface scal
       module procedure :: mchrg_sscal
-      module procedure :: mchrg_cscal
-      module procedure :: mchrg_csscal
       module procedure :: mchrg_dscal
-      module procedure :: mchrg_zscal
-      module procedure :: mchrg_zdscal
    end interface scal
 
    !> Forms the dot product of two vectors
@@ -140,24 +134,6 @@ module multicharge_blas
          integer(ik), intent(in) :: incy
          integer(ik), intent(in) :: n
       end subroutine daxpy
-      pure subroutine caxpy(n, alpha, x, incx, y, incy)
-         import :: sp, ik
-         complex(sp), intent(in) :: x(*)
-         complex(sp), intent(inout) :: y(*)
-         complex(sp), intent(in) :: alpha
-         integer(ik), intent(in) :: incx
-         integer(ik), intent(in) :: incy
-         integer(ik), intent(in) :: n
-      end subroutine caxpy
-      pure subroutine zaxpy(n, alpha, x, incx, y, incy)
-         import :: dp, ik
-         complex(dp), intent(in) :: x(*)
-         complex(dp), intent(inout) :: y(*)
-         complex(dp), intent(in) :: alpha
-         integer(ik), intent(in) :: incx
-         integer(ik), intent(in) :: incy
-         integer(ik), intent(in) :: n
-      end subroutine zaxpy
    end interface blas_axpy
 
    !> Performs the vector operation
@@ -180,34 +156,6 @@ module multicharge_blas
          integer(ik), intent(in) :: incx
          integer(ik), intent(in) :: n
       end subroutine dscal
-      pure subroutine cscal(n, alpha, x, incx)
-         import :: sp, ik
-         complex(sp), intent(inout) :: x(*)
-         complex(sp), intent(in) :: alpha
-         integer(ik), intent(in) :: incx
-         integer(ik), intent(in) :: n
-      end subroutine cscal
-      pure subroutine zscal(n, alpha, x, incx)
-         import :: dp, ik
-         complex(dp), intent(inout) :: x(*)
-         complex(dp), intent(in) :: alpha
-         integer(ik), intent(in) :: incx
-         integer(ik), intent(in) :: n
-      end subroutine zscal
-      pure subroutine csscal(n, alpha, x, incx)
-         import :: sp, ik
-         complex(sp), intent(inout) :: x(*)
-         real(sp), intent(in) :: alpha
-         integer(ik), intent(in) :: incx
-         integer(ik), intent(in) :: n
-      end subroutine csscal
-      pure subroutine zdscal(n, alpha, x, incx)
-         import :: dp, ik
-         complex(dp), intent(inout) :: x(*)
-         real(dp), intent(in) :: alpha
-         integer(ik), intent(in) :: incx
-         integer(ik), intent(in) :: n
-      end subroutine zdscal
    end interface blas_scal
 
    !> Forms the dot product of two vectors
@@ -377,24 +325,6 @@ pure subroutine mchrg_saxpy(xvec, yvec, alpha)
 end subroutine mchrg_saxpy
 
 
-pure subroutine mchrg_caxpy(xvec, yvec, alpha)
-   complex(sp), intent(in) :: xvec(:)
-   complex(sp), intent(inout) :: yvec(:)
-   complex(sp), intent(in), optional :: alpha
-   complex(sp) :: a
-   integer(ik) :: incx, incy, n
-   if (present(alpha)) then
-      a = alpha
-   else
-      a = 1.0_sp
-   end if
-   incx = 1
-   incy = 1
-   n = size(xvec)
-   call blas_axpy(n, a, xvec, incx, yvec, incy)
-end subroutine mchrg_caxpy
-
-
 pure subroutine mchrg_daxpy(xvec, yvec, alpha)
    real(dp), intent(in) :: xvec(:)
    real(dp), intent(inout) :: yvec(:)
@@ -413,24 +343,6 @@ pure subroutine mchrg_daxpy(xvec, yvec, alpha)
 end subroutine mchrg_daxpy
 
 
-pure subroutine mchrg_zaxpy(xvec, yvec, alpha)
-   complex(dp), intent(in) :: xvec(:)
-   complex(dp), intent(inout) :: yvec(:)
-   complex(dp), intent(in), optional :: alpha
-   complex(dp) :: a
-   integer(ik) :: incx, incy, n
-   if (present(alpha)) then
-      a = alpha
-   else
-      a = 1.0_dp
-   end if
-   incx = 1
-   incy = 1
-   n = size(xvec)
-   call blas_axpy(n, a, xvec, incx, yvec, incy)
-end subroutine mchrg_zaxpy
-
-
 pure subroutine mchrg_sscal(alpha, xvec)
    real(sp), intent(in) :: alpha
    real(sp), intent(inout) :: xvec(:)
@@ -441,26 +353,6 @@ pure subroutine mchrg_sscal(alpha, xvec)
 end subroutine mchrg_sscal
 
 
-pure subroutine mchrg_cscal(alpha, xvec)
-   complex(sp), intent(in) :: alpha
-   complex(sp), intent(inout) :: xvec(:)
-   integer(ik) :: incx, n
-   incx = 1
-   n = size(xvec)
-   call blas_scal(n, alpha, xvec, incx)
-end subroutine mchrg_cscal
-
-
-pure subroutine mchrg_csscal(alpha, xvec)
-   real(sp), intent(in) :: alpha
-   complex(sp), intent(inout) :: xvec(:)
-   integer(ik) :: incx, n
-   incx = 1
-   n = size(xvec)
-   call blas_scal(n, alpha, xvec, incx)
-end subroutine mchrg_csscal
-
-
 pure subroutine mchrg_dscal(alpha, xvec)
    real(dp), intent(in) :: alpha
    real(dp), intent(inout) :: xvec(:)
@@ -469,26 +361,6 @@ pure subroutine mchrg_dscal(alpha, xvec)
    n = size(xvec)
    call blas_scal(n, alpha, xvec, incx)
 end subroutine mchrg_dscal
-
-
-pure subroutine mchrg_zscal(alpha, xvec)
-   complex(dp), intent(in) :: alpha
-   complex(dp), intent(inout) :: xvec(:)
-   integer(ik) :: incx, n
-   incx = 1
-   n = size(xvec)
-   call blas_scal(n, alpha, xvec, incx)
-end subroutine mchrg_zscal
-
-
-pure subroutine mchrg_zdscal(alpha, xvec)
-   real(dp), intent(in) :: alpha
-   complex(dp), intent(inout) :: xvec(:)
-   integer(ik) :: incx, n
-   incx = 1
-   n = size(xvec)
-   call blas_scal(n, alpha, xvec, incx)
-end subroutine mchrg_zdscal
 
 
 function mchrg_sdot(xvec, yvec) result(dot_prod)

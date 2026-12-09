@@ -18,7 +18,7 @@ module multicharge_output
    use mctc_io, only : structure_type
    use mctc_io_constants, only : pi
    use mctc_io_convert, only : autoaa
-   use multicharge_model, only : mchrg_model_type
+   use multicharge_model, only : mchrg_model_type, eeq_model, eeqbc_model
    use multicharge_version, only : get_multicharge_version
    implicit none
    private
@@ -41,13 +41,14 @@ subroutine write_ascii_model(unit, mol, model)
    integer :: isp
    real(wp), parameter :: sqrt2pi = sqrt(2.0_wp/pi)
 
-   if (model%id == 1) then
-      write(unit, '(a, ":")') "EEQ 2019 charge model parameters"
-   else if (model%id == 2) then
-      write(unit, '(a, ":")') "EEQBC 2025 charge model parameters"
-   else
-      write(unit, '(a, ":")') "Unknown charge model parameters"
-   end if
+   select type (model)
+   type is (eeq_model)
+      write(unit, '(a, ":")') "EEQ charge model parameters"
+   type is (eeqbc_model)
+      write(unit, '(a, ":")') "EEQBC charge model parameters"
+   class default
+      write(unit, '(a, ":")') "Charge model parameters"
+   end select
    write(unit, '(54("-"))')
    write(unit, "(a4,5x,*(1x,a10))") "Z", "chi/Eh", "kcn_chi/Eh", "eta/Eh", "rad/AA"
    write(unit, '(54("-"))')

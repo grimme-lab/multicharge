@@ -16,12 +16,11 @@
 program main
    use, intrinsic :: iso_fortran_env, only: output_unit, error_unit, input_unit
    use mctc_cutoff, only: get_lattice_points
-   use mctc_env, only : error_type, fatal_error, get_argument, timer_type, wp
+   use mctc_env, only : error_type, fatal_error, get_argument, wp
    use mctc_io, only: structure_type, read_structure, filetype, get_filetype
    use multicharge, only : mchrg_model_type, mchrg_model, mchrg_cache, &
       & new_eeq2019_model, new_eeqbc2025_model, get_multicharge_version, &
-      & write_ascii_model, write_ascii_properties, write_ascii_results, &
-      & write_timings
+      & write_ascii_model, write_ascii_properties, write_ascii_results
    use multicharge_output, only: json_results
    use multicharge_solver, only : new_mchrg_solver, mchrg_solver_type, &
       & mchrg_solver_input, cg_input, direct_input
@@ -35,7 +34,7 @@ program main
    type(error_type), allocatable :: error
    type(structure_type) :: mol
    class(mchrg_model_type), allocatable :: model
-   type(mchrg_cache), allocatable :: cache
+   type(mchrg_cache) :: cache
    class(mchrg_solver_type), allocatable :: solver
    class(mchrg_solver_input), allocatable :: solver_input
    logical :: grad, egrad, qgrad, json, exist
@@ -45,7 +44,6 @@ program main
    real(wp), allocatable :: dqdr(:, :, :), dqdL(:, :, :)
    real(wp), allocatable :: charge
    integer, allocatable :: verbosity
-   type(timer_type) :: timer
 
    call get_arguments(input, model_id, input_format, egrad, qgrad, charge, &
       & json, solver_input, verbosity, error)
@@ -91,8 +89,6 @@ program main
          close(unit)
       end if
    end if
-
-   allocate(cache)
 
    if (model_id == mchrg_model%eeq2019) then
       call new_eeq2019_model(mol, model, error)
@@ -140,7 +136,7 @@ program main
 
    call model%solve(mol, solver, cache, error, &
       & energy, gradient, sigma, qvec, dqdr, dqdL, &
-      & verbosity=verbosity, unit=output_unit, timer=timer)
+      & verbosity=verbosity, unit=output_unit)
 
    if (allocated(error)) then
       write(error_unit, "(a)") error%message
@@ -158,8 +154,6 @@ program main
       write(output_unit, "(a)") &
          "[Info] JSON dump of results written to '"//json_output//"'"
    end if
-
-   if (verbosity > 1) call write_timings(output_unit, timer)
 
 contains
 
@@ -375,6 +369,8 @@ subroutine get_arguments(input, model_id, input_format, egrad, qgrad, charge, &
       allocate(direct_input :: solver_input)
    end if
 
+   if (allocated(verbosity)) solver_input%verbosity = verbosity
+
    select type (solver_input)
    type is (cg_input)
       if (qgrad) then
@@ -388,17 +384,11 @@ subroutine get_arguments(input, model_id, input_format, egrad, qgrad, charge, &
       if (allocated(accuracy)) then
          solver_input%accuracy = accuracy
       end if
-      if (allocated(verbosity)) then
-         solver_input%verbosity = verbosity
-      end if
    type is (direct_input)
       if (allocated(maxiter) .or. allocated(accuracy)) then
          call fatal_error(error, "Maximal number of iterations and accuracy "//&
             & "can only be used with the cg solver.")
          return
-      end if
-      if (allocated(verbosity)) then
-         solver_input%verbosity = verbosity
       end if
    end select
 

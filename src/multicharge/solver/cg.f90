@@ -37,10 +37,6 @@ module multicharge_solver_cg
       real(wp), allocatable :: cgtol
       !> Accuracy scaling the default tolerance
       real(wp), allocatable :: accuracy
-      !> Output verbosity
-      integer, allocatable :: verbosity
-      !> Output unit
-      integer, allocatable :: unit
    end type cg_input
 
    !> Conjugate gradient solver with a Jacobi preconditioner
@@ -49,10 +45,6 @@ module multicharge_solver_cg
       integer :: cgmiter
       !> Convergence tolerance
       real(wp) :: cgtol
-      !> Output verbosity
-      integer :: verbosity
-      !> Output unit
-      integer :: unit
    contains
       !> Solve the linear system iteratively
       procedure :: solve
@@ -66,6 +58,9 @@ module multicharge_solver_cg
 
    !> Default output verbosity
    integer, parameter :: verbosity_def = 0
+
+   !> Smallest diagonal element used in the Jacobi preconditioner
+   real(wp), parameter :: prec_min = 100.0_wp * epsilon(1.0_wp)
 
 
 contains
@@ -145,7 +140,7 @@ subroutine solve(self, amat, xvec, vrhs, error, ainv)
 
    integer :: it, ic, ndim
    logical :: converged
-   real(wp) :: tol_square, xvecnorm, resnorm, rel_resnorm
+   real(wp) :: xvecnorm, resnorm, rel_resnorm
    real(wp) :: denom, step, updfact, resdot_old, resdot_new
    real(wp), allocatable :: prec(:), dir(:), res(:), precres(:), adir(:)
 
@@ -160,7 +155,7 @@ subroutine solve(self, amat, xvec, vrhs, error, ainv)
 
    ! Jacobi preconditioner
    do ic = 1, ndim
-      prec(ic) = 1.0_wp / (amat(ic, ic) + tiny(1.0_wp))
+      prec(ic) = 1.0_wp / max(amat(ic, ic), prec_min)
    end do
 
    ! Jacobi initial guess
@@ -186,7 +181,16 @@ subroutine solve(self, amat, xvec, vrhs, error, ainv)
    end if
 
    resdot_old = dot(res, precres)
-   call print_cg_header(self%unit, self%verbosity, self%cgmiter, self%cgtol)
+   if (self%verbosity > 0) then
+      write(self%unit, "(a)") "Using Preconditioned Conjugate Gradient Solver"
+      write(self%unit, "(a)")
+      write(self%unit, "(a, 1x, i6)") "Max iterations : ", self%cgmiter
+      write(self%unit, "(a, 6x, a, 2x, es10.2)") "Tolerance", ":", self%cgtol
+      write(self%unit, "(a)") "Preconditioner : Jacobi (Diagonal)"
+      write(self%unit, "(a)") ""
+      write(self%unit, "(2x, a, 6x, a, 8x, a, 6x, a)") &
+         & "iter", "|residual|", "step", "relative residual"
+   end if
 
    it = 0
    do while (.not. converged)
@@ -219,8 +223,9 @@ subroutine solve(self, amat, xvec, vrhs, error, ainv)
          converged = resnorm == 0.0_wp
          rel_resnorm = resnorm
       end if
-      call print_cg_iteration(self%unit, self%verbosity, it, resnorm, step, &
-         & rel_resnorm)
+      if (self%verbosity > 0) then
+         write(self%unit, "(i6, *(1x, es15.5))") it, resnorm, step, rel_resnorm
+      end if
       if (converged) exit
 
       ! Update the search direction with the preconditioned residual
@@ -232,91 +237,14 @@ subroutine solve(self, amat, xvec, vrhs, error, ainv)
       call axpy(xvec=precres, yvec=dir, alpha=1.0_wp)
    end do
 
-   call print_cg_convergence(self%unit, self%verbosity, it, resnorm)
+   if (self%verbosity > 0) then
+      write(self%unit, "(a)") ""
+      write(self%unit, "(a, i0, a, es15.5)") &
+         & "CG converged in ", it, " iterations with residual norm ", resnorm
+      write(self%unit, "(a)") ""
+   end if
 
 end subroutine solve
-
-
-!> Print the header of the CG iterations
-subroutine print_cg_header(unit, verbosity, maxit, tol)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   !> Verbosity level
-   integer, intent(in) :: verbosity
-
-   !> Maximum number of iterations
-   integer, intent(in) :: maxit
-
-   !> Convergence tolerance
-   real(wp), intent(in) :: tol
-
-   if (verbosity > 0) then
-      write(unit, "(a)") "Using Preconditioned Conjugate Gradient Solver"
-      write(unit, "(a)")
-      write(unit, "(a, 1x, i6)") "Max iterations : ", maxit
-      write(unit, "(a, 6x, a, 2x, es10.2)") "Tolerance", ":", tol
-      write(unit, "(a)") "Preconditioner : Jacobi (Diagonal)"
-      write(unit, "(a)") ""
-      write(unit, "(2x, a, 6x, a, 8x, a, 6x, a)") &
-         & "iter", "|residual|", "step", "relative residual"
-   end if
-
-end subroutine print_cg_header
-
-
-!> Print the progress of a CG iteration
-subroutine print_cg_iteration(unit, verbosity, iter, res_norm, step, rel_resnorm)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   !> Verbosity level
-   integer, intent(in) :: verbosity
-
-   !> Current iteration number
-   integer, intent(in) :: iter
-
-   !> Current residual norm
-   real(wp), intent(in) :: res_norm
-
-   !> Current step length
-   real(wp), intent(in) :: step
-
-   !> Current relative residual norm
-   real(wp), intent(in) :: rel_resnorm
-
-   if (verbosity > 0) then
-      write(unit, "(i6, *(1x, es15.5))") iter, res_norm, step, rel_resnorm
-   end if
-
-end subroutine print_cg_iteration
-
-
-!> Print the CG convergence message
-subroutine print_cg_convergence(unit, verbosity, iter, res_norm)
-
-   !> Output unit
-   integer, intent(in) :: unit
-
-   !> Verbosity level
-   integer, intent(in) :: verbosity
-
-   !> Iteration at which convergence was reached
-   integer, intent(in) :: iter
-
-   !> Converged residual norm
-   real(wp), intent(in) :: res_norm
-
-   if (verbosity > 0) then
-      write(unit, "(a)") ""
-      write(unit, "(a, i0, a, es15.5)") &
-         & "CG converged in ", iter, " iterations with residual norm ", res_norm
-      write(unit, "(a)") ""
-   end if
-
-end subroutine print_cg_convergence
 
 
 end module multicharge_solver_cg

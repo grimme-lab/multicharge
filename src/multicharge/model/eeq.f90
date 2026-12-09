@@ -119,7 +119,6 @@ subroutine new_eeq_model(self, mol, error, chi, rad, eta, kcnchi, &
    !> Maximum CN cutoff for CN
    real(wp), intent(in), optional :: cn_max
 
-   self%id = 1
    self%chi = chi
    self%rad = rad
    self%eta = eta
@@ -499,18 +498,14 @@ subroutine get_damat_0d(self, mol, qvec, dadr, dadL)
 
    integer :: iat, jat, izp, jzp, ipair, npair
    real(wp) :: vec(3), r2, gam, arg, dtmp, dG(3), dS(3, 3)
-   real(wp) :: atrace(3, mol%nat)
-   real(wp), allocatable :: atrace_local(:, :), dadL_local(:, :, :)
+   real(wp), allocatable :: dadL_local(:, :, :)
 
-   ! On-site trace of the position derivatives
-   atrace(:, :) = 0.0_wp
    dadL(:, :, :) = 0.0_wp
    npair = mol%nat*(mol%nat+1)/2
    ! Pair blocks have unique owners; atom-wise sums go to thread-local buffers
-   !$omp parallel default(none) shared(dadr, dadL, atrace, mol, self, qvec, npair) &
+   !$omp parallel default(none) shared(dadr, dadL, mol, self, qvec, npair) &
    !$omp private(iat, jat, izp, jzp, ipair, gam, r2, vec, dG, dS, dtmp, arg) &
-   !$omp private(atrace_local, dadL_local)
-   allocate(atrace_local(3, mol%nat), source=0.0_wp)
+   !$omp private(dadL_local)
    allocate(dadL_local(3, 3, mol%nat), source=0.0_wp)
    !$omp do schedule(static)
    do iat = 1, size(dadr, 3)
@@ -533,24 +528,23 @@ subroutine get_damat_0d(self, mol, qvec, dadr, dadL)
          & - erf(sqrt(arg)) / (r2 * sqrt(r2))
       dG = dtmp * vec
       dS = spread(dG, 1, 3) * spread(vec, 2, 3)
-      atrace_local(:, iat) = atrace_local(:, iat) - dG * qvec(jat)
-      atrace_local(:, jat) = atrace_local(:, jat) + dG * qvec(iat)
       dadr(:, iat, jat) = -dG * qvec(iat)
       dadr(:, jat, iat) = +dG * qvec(jat)
       dadL_local(:, :, jat) = dadL_local(:, :, jat) + dS * qvec(iat)
       dadL_local(:, :, iat) = dadL_local(:, :, iat) + dS * qvec(jat)
    end do
    !$omp end do
+   ! On-site derivatives are the negative sum over the off-site ones
+   !$omp do schedule(static)
+   do iat = 1, mol%nat
+      dadr(:, iat, iat) = -sum(dadr(:, :, iat), dim=2)
+   end do
+   !$omp end do nowait
    !$omp critical (eeq_get_damat_0d_)
-   atrace(:, :) = atrace + atrace_local
    dadL(:, :, :mol%nat) = dadL(:, :, :mol%nat) + dadL_local
    !$omp end critical (eeq_get_damat_0d_)
-   deallocate(atrace_local, dadL_local)
+   deallocate(dadL_local)
    !$omp end parallel
-
-   do iat = 1, mol%nat
-      dadr(:, iat, iat) = atrace(:, iat)
-   end do
 
 end subroutine get_damat_0d
 
@@ -582,8 +576,7 @@ subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL)
    integer :: iat, jat, izp, jzp, img, ipair, npair
    real(wp) :: gam, wsw, rij(3), vec(3), ds_self(3, 3)
    real(wp) :: dg(3), ds(3, 3), dgd(3), dsd(3, 3), dgr(3), dsr(3, 3)
-   real(wp) :: atrace(3, mol%nat)
-   real(wp), allocatable :: self_strain(:, :, :), atrace_local(:, :), dadL_local(:, :, :)
+   real(wp), allocatable :: self_strain(:, :, :), dadL_local(:, :, :)
    type(ewald_work) :: work
 
    call prepare_damat_rec(ewald, work, ds_self)
@@ -596,17 +589,14 @@ subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL)
       self_strain(:, :, izp) = dsd + ds_self
    end do
 
-   ! On-site trace of the position derivatives
-   atrace(:, :) = 0.0_wp
    dadL(:, :, :) = 0.0_wp
    npair = mol%nat * (mol%nat + 1) / 2
    ! Pair blocks have unique owners; atom-wise sums go to thread-local buffers
    !$omp parallel default(none) &
-   !$omp shared(dadr, dadL, atrace, mol, self, wsc, ewald, work, self_strain, qvec, npair) &
+   !$omp shared(dadr, dadL, mol, self, wsc, ewald, work, self_strain, qvec, npair) &
    !$omp private(iat, jat, izp, jzp, ipair, img, gam, wsw, rij, vec, &
    !$omp& dg, ds, dgd, dsd, dgr, dsr) &
-   !$omp private(atrace_local, dadL_local)
-   allocate(atrace_local(3, mol%nat), source=0.0_wp)
+   !$omp private(dadL_local)
    allocate(dadL_local(3, 3, mol%nat), source=0.0_wp)
    !$omp do schedule(static)
    do iat = 1, size(dadr, 3)
@@ -640,8 +630,6 @@ subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL)
             & rij + wsc%trans(:, wsc%tridx(1, jat, iat)), dgr, dsr)
          dg = dg * wsw + dgr
          ds = ds * wsw + dsr
-         atrace_local(:, iat) = atrace_local(:, iat) - dg * qvec(jat)
-         atrace_local(:, jat) = atrace_local(:, jat) + dg * qvec(iat)
          dadr(:, iat, jat) = -dg * qvec(iat)
          dadr(:, jat, iat) = +dg * qvec(jat)
          dadL_local(:, :, jat) = dadL_local(:, :, jat) + ds * qvec(iat)
@@ -649,16 +637,17 @@ subroutine get_damat_pbc(self, mol, wsc, ewald, qvec, dadr, dadL)
       end if
    end do
    !$omp end do
+   ! On-site derivatives are the negative sum over the off-site ones
+   !$omp do schedule(static)
+   do iat = 1, mol%nat
+      dadr(:, iat, iat) = -sum(dadr(:, :, iat), dim=2)
+   end do
+   !$omp end do nowait
    !$omp critical (eeq_get_damat_pbc_)
-   atrace(:, :) = atrace + atrace_local
    dadL(:, :, :mol%nat) = dadL(:, :, :mol%nat) + dadL_local
    !$omp end critical (eeq_get_damat_pbc_)
-   deallocate(atrace_local, dadL_local)
+   deallocate(dadL_local)
    !$omp end parallel
-
-   do iat = 1, mol%nat
-      dadr(:, iat, iat) = atrace(:, iat)
-   end do
 
 end subroutine get_damat_pbc
 
