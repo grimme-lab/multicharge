@@ -793,7 +793,7 @@ subroutine eval_ewald_terms(model, mol, cache, qvec, adj, amat, dadr, dadL, &
    type(error_type), allocatable, intent(out) :: error
 
    if (.not. allocated(cache%amat)) allocate(cache%amat(mol%nat + 1, mol%nat + 1))
-   call model%get_coulomb_matrix(mol, cache, .true.)
+   call model%get_coulomb_matrix(mol, cache)
    amat = cache%amat
    call model%get_coulomb_derivs(mol, cache, qvec, dadr, dadL)
    hess = 0.0_wp

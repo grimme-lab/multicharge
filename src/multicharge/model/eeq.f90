@@ -186,7 +186,7 @@ end subroutine update
 
 
 !> Evaluate the right-hand side (electronegativity vector)
-subroutine get_xvec(self, mol, cache, xvec, qcons)
+subroutine get_xvec(self, mol, cache, xvec)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -200,9 +200,6 @@ subroutine get_xvec(self, mol, cache, xvec, qcons)
    !> Electronegativity vector, total charge in the last entry
    real(wp), intent(out) :: xvec(:)
 
-   !> Include the total charge constraint
-   logical, intent(in) :: qcons
-
    integer :: iat, izp
    real(wp) :: tmp
 
@@ -213,7 +210,7 @@ subroutine get_xvec(self, mol, cache, xvec, qcons)
       tmp = self%kcnchi(izp) / sqrt(cache%cn(iat) + reg)
       xvec(iat) = -self%chi(izp) + tmp * cache%cn(iat)
    end do
-   if (qcons) xvec(mol%nat + 1) = mol%charge
+   xvec(mol%nat + 1) = mol%charge
 
 end subroutine get_xvec
 
@@ -256,7 +253,7 @@ end subroutine get_xvec_derivs
 
 
 !> Evaluate the Coulomb matrix
-subroutine get_coulomb_matrix(self, mol, cache, qcons)
+subroutine get_coulomb_matrix(self, mol, cache)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -267,21 +264,16 @@ subroutine get_coulomb_matrix(self, mol, cache, qcons)
    !> Cache for the charge model
    type(mchrg_cache), intent(inout) :: cache
 
-   !> Include the total charge constraint
-   logical, intent(in) :: qcons
-
    if (any(mol%periodic)) then
       call get_amat_pbc(self, mol, cache%wsc, cache%ewald, cache%amat)
    else
       call get_amat_0d(self, mol, cache%amat)
    end if
 
-   if (qcons) then
-      ! Border the matrix with the total charge constraint
-      cache%amat(mol%nat + 1, 1:mol%nat + 1) = 1.0_wp
-      cache%amat(1:mol%nat + 1, mol%nat + 1) = 1.0_wp
-      cache%amat(mol%nat + 1, mol%nat + 1) = 0.0_wp
-   end if
+   ! Border the matrix with the total charge constraint
+   cache%amat(mol%nat + 1, 1:mol%nat + 1) = 1.0_wp
+   cache%amat(1:mol%nat + 1, mol%nat + 1) = 1.0_wp
+   cache%amat(mol%nat + 1, mol%nat + 1) = 0.0_wp
 
 end subroutine get_coulomb_matrix
 

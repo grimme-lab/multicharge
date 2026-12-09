@@ -104,7 +104,7 @@ module multicharge_model_type
       end subroutine update
 
       !> Coulomb interaction matrix (A-matrix) construction
-      subroutine get_coulomb_matrix(self, mol, cache, qcons)
+      subroutine get_coulomb_matrix(self, mol, cache)
          import :: mchrg_model_type, structure_type, mchrg_cache, wp
 
          !> Multicharge model type
@@ -113,11 +113,8 @@ module multicharge_model_type
          !> Structure type
          type(structure_type), intent(in) :: mol
 
-         !> Multicharge cache holding the Coulomb matrix
+         !> Multicharge cache holding the Coulomb matrix, bordered by the charge constraint
          type(mchrg_cache), intent(inout) :: cache
-
-         !> Include the total charge constraint
-         logical, intent(in) :: qcons
       end subroutine get_coulomb_matrix
 
       !> Coulomb matrix derivatives contracted with charges
@@ -144,7 +141,7 @@ module multicharge_model_type
       end subroutine get_coulomb_derivs
 
       !> Electronegativity vector construction
-      subroutine get_xvec(self, mol, cache, xvec, qcons)
+      subroutine get_xvec(self, mol, cache, xvec)
          import :: mchrg_model_type, mchrg_cache, structure_type, wp
 
          !> Multicharge model type
@@ -156,11 +153,8 @@ module multicharge_model_type
          !> Multicharge cache with CN, local charges, and capacitance data
          type(mchrg_cache), intent(inout) :: cache
 
-         !> Electronegativity vector
+         !> Electronegativity vector, total charge in the last entry
          real(wp), intent(out) :: xvec(:)
-
-         !> Include the total charge constraint
-         logical, intent(in) :: qcons
       end subroutine get_xvec
 
       !> Derivatives of electronegativity vector
@@ -230,7 +224,7 @@ subroutine solve(self, mol, solver, cache, error, &
    integer, intent(in), optional :: unit
 
    integer :: iat, ndim, print_level, print_unit
-   logical :: grad, cpq, qcons
+   logical :: grad, cpq
    real(wp) :: lambda
    real(wp), allocatable :: xvec(:), ones(:), qunit(:), qchi(:)
    real(wp), allocatable :: dxdr(:, :, :), dxdL(:, :, :), dadr(:, :, :), dadL(:, :, :)
@@ -254,18 +248,16 @@ subroutine solve(self, mol, solver, cache, error, &
    if (present(unit)) print_unit = unit
 
    ! Solvers of the unconstrained systems apply the charge constraint afterwards
-   qcons = .not. solver%need_uncons
-   if (cpq .and. .not. qcons) then
+   if (cpq .and. solver%need_uncons) then
       call fatal_error(error, "Charge derivatives require the inverse "//&
          & "matrix, which is not available with an iterative solver")
       return
    end if
-   ndim = mol%nat
-   if (qcons) ndim = mol%nat + 1
+   ndim = mol%nat + 1
 
    call tmr%push("total")
 
-   ! The size of the linear system depends on the solver
+   ! The bordered matrix changes size only with the number of atoms
    if (allocated(cache%amat)) then
       if (size(cache%amat, 1) /= ndim) deallocate(cache%amat)
    end if
@@ -273,23 +265,13 @@ subroutine solve(self, mol, solver, cache, error, &
 
    ! Setup the linear system
    call tmr%push("setup")
-   call self%get_coulomb_matrix(mol, cache, qcons)
+   call self%get_coulomb_matrix(mol, cache)
    allocate(xvec(ndim))
-   call self%get_xvec(mol, cache, xvec, qcons)
+   call self%get_xvec(mol, cache, xvec)
    call tmr%pop
 
    call tmr%push("solve")
-   if (qcons) then
-      if (cpq) then
-         ! The inverse matrix is needed for the charge derivatives
-         if (.not. allocated(cache%ainv)) allocate(cache%ainv(ndim, ndim))
-         call solver%solve(cache%amat, xvec, cache%vrhs, error, cache%ainv)
-      else
-         if (allocated(cache%ainv)) deallocate(cache%ainv)
-         call solver%solve(cache%amat, xvec, cache%vrhs, error)
-      end if
-      if (allocated(error)) return
-   else
+   if (solver%need_uncons) then
       if (allocated(cache%ainv)) deallocate(cache%ainv)
       allocate(ones(mol%nat), qunit(mol%nat), qchi(mol%nat))
       ones(:) = 1.0_wp
@@ -299,13 +281,22 @@ subroutine solve(self, mol, solver, cache, error, &
       if (allocated(error)) return
 
       ! Response to the electronegativities: A*qchi = x
-      call solver%solve(cache%amat, xvec, qchi, error)
+      call solver%solve(cache%amat, xvec(:mol%nat), qchi, error)
       if (allocated(error)) return
 
       ! Lagrange multiplier enforcing the total charge
       lambda = (sum(qchi) - mol%charge) / (sum(qunit) + tiny(1.0_wp))
       cache%vrhs(:mol%nat) = qchi - lambda * qunit
       cache%vrhs(mol%nat + 1) = lambda
+   else if (cpq) then
+      ! The inverse matrix is needed for the charge derivatives
+      if (.not. allocated(cache%ainv)) allocate(cache%ainv(ndim, ndim))
+      call solver%solve(cache%amat, xvec, cache%vrhs, error, cache%ainv)
+      if (allocated(error)) return
+   else
+      if (allocated(cache%ainv)) deallocate(cache%ainv)
+      call solver%solve(cache%amat, xvec, cache%vrhs, error)
+      if (allocated(error)) return
    end if
    call tmr%pop
 

@@ -47,8 +47,8 @@ module multicharge_solver_type
          !> Solver instance
          class(mchrg_solver_type), intent(in) :: self
 
-         !> Coefficient matrix of the linear system
-         real(wp), intent(in) :: amat(:, :)
+         !> Coefficient matrix, its leading size(xvec) block is solved
+         real(wp), intent(in), contiguous :: amat(:, :)
 
          !> Right-hand side vector
          real(wp), intent(in) :: xvec(:)

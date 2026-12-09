@@ -393,7 +393,7 @@ subroutine test_dbdr(error, mol, model)
    integer, parameter :: maxiter = 1000
    integer, parameter :: verbosity = 0
 
-   integer :: iat, ic, ndim
+   integer :: iat, ic
    real(wp), parameter :: cutoff = 25.0_wp
    real(wp), parameter :: step = 1.0e-6_wp
    real(wp), allocatable :: trans(:, :)
@@ -402,13 +402,13 @@ subroutine test_dbdr(error, mol, model)
    type(mchrg_cache), allocatable :: cache
    logical, parameter :: grad = .true.
 
-   ndim = mol%nat
    call new_cg_test_solver(mol, model, tol, maxiter, verbosity, solver, error)
    if (allocated(error)) return
 
    allocate(cache)
 
-   allocate (xvecr(mol%nat), xvecl(mol%nat), numgrad(3, mol%nat, mol%nat), &
+   allocate (xvecr(mol%nat + 1), xvecl(mol%nat + 1), &
+      & numgrad(3, mol%nat, mol%nat), &
       & dbdr(3, mol%nat, mol%nat), dbdL(3, 3, mol%nat))
 
    call get_lattice_points(mol%periodic, mol%lattice, cutoff, trans, error)
@@ -421,24 +421,24 @@ subroutine test_dbdr(error, mol, model)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
          call model%update(mol, error, cache, trans, grad=.false.)
          if (allocated(error)) return
-         call model%get_xvec(mol, cache, xvecr, ndim == mol%nat + 1)
+         call model%get_xvec(mol, cache, xvecr)
 
          ! Left-hand side
          xvecl(:) = 0.0_wp
          mol%xyz(ic, iat) = mol%xyz(ic, iat) - 2 * step
          call model%update(mol, error, cache, trans, grad=.false.)
          if (allocated(error)) return
-         call model%get_xvec(mol, cache, xvecl, ndim == mol%nat + 1)
+         call model%get_xvec(mol, cache, xvecl)
 
          mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
-         numgrad(ic, iat, :) = 0.5_wp * (xvecr(:) - xvecl(:)) / step
+         numgrad(ic, iat, :) = 0.5_wp * (xvecr(:mol%nat) - xvecl(:mol%nat)) / step
       end do
    end do lp
 
    ! Analytical gradient
    call model%update(mol, error, cache, trans, grad)
    if (allocated(error)) return
-   call model%get_xvec(mol, cache, xvecl, ndim == mol%nat + 1) ! need to call this for xtmp in cache (eeqbc)
+   call model%get_xvec(mol, cache, xvecl) ! need to call this for xtmp in cache (eeqbc)
    call model%get_xvec_derivs(mol, cache, dbdr, dbdL)
 
    if (any(abs(dbdr(:, :, :) - numgrad(:, :, :)) > thr2)) then
@@ -470,7 +470,7 @@ subroutine test_dbdL(error, mol, model)
    integer, parameter :: maxiter = 1000
    integer, parameter :: verbosity = 0
 
-   integer :: iat, ic, jc, ndim
+   integer :: iat, ic, jc
    real(wp), parameter :: cutoff = 25.0_wp
    real(wp), parameter :: step = 1.0e-6_wp, unity(3, 3) = reshape(&
    & [1, 0, 0, 0, 1, 0, 0, 0, 1], [3, 3])
@@ -482,13 +482,13 @@ subroutine test_dbdL(error, mol, model)
    type(mchrg_cache), allocatable :: cache
    logical, parameter :: grad = .true.
 
-   ndim = mol%nat
    call new_cg_test_solver(mol, model, tol, maxiter, verbosity, solver, error)
    if (allocated(error)) return
 
    allocate(cache)
 
-   allocate (xvecr(mol%nat), xvecl(mol%nat), numsigma(3, 3, mol%nat), &
+   allocate (xvecr(mol%nat + 1), xvecl(mol%nat + 1), &
+      & numsigma(3, 3, mol%nat), &
       & dbdr(3, mol%nat, mol%nat), dbdL(3, 3, mol%nat), xyz(3, mol%nat), lattice(3, 3))
 
    call get_lattice_points(mol%periodic, mol%lattice, cutoff, trans, error)
@@ -510,7 +510,7 @@ subroutine test_dbdL(error, mol, model)
          lattr(:, :) = matmul(eps, trans)
          call model%update(mol, error, cache, lattr, grad=.false.)
          if (allocated(error)) return
-         call model%get_xvec(mol, cache, xvecr, ndim == mol%nat + 1)
+         call model%get_xvec(mol, cache, xvecr)
 
          ! Left-hand side
          xvecl(:) = 0.0_wp
@@ -520,7 +520,7 @@ subroutine test_dbdL(error, mol, model)
          lattr(:, :) = matmul(eps, trans)
          call model%update(mol, error, cache, lattr, grad=.false.)
          if (allocated(error)) return
-         call model%get_xvec(mol, cache, xvecl, ndim == mol%nat + 1)
+         call model%get_xvec(mol, cache, xvecl)
 
          eps(jc, ic) = eps(jc, ic) + step
          mol%xyz(:, :) = xyz
@@ -535,7 +535,7 @@ subroutine test_dbdL(error, mol, model)
    ! Analytical gradient
    call model%update(mol, error, cache, trans, grad)
    if (allocated(error)) return
-   call model%get_xvec(mol, cache, xvecl, ndim == mol%nat + 1) ! need to call this for xtmp in cache (eeqbc)
+   call model%get_xvec(mol, cache, xvecl) ! need to call this for xtmp in cache (eeqbc)
    call model%get_xvec_derivs(mol, cache, dbdr, dbdL)
 
    if (any(abs(dbdL(:, :, :) - numsigma(:, :, :)) > thr2)) then
@@ -578,11 +578,10 @@ subroutine test_dadr(error, mol, model)
    real(wp), allocatable :: dadr(:, :, :), dadL(:, :, :)
    logical, parameter :: grad = .true.
 
-   ndim = mol%nat
+   ! The Coulomb matrix is always bordered by the charge constraint
+   ndim = mol%nat + 1
    call new_cg_test_solver(mol, model, tol, maxiter, verbosity, solver, error)
    if (allocated(error)) return
-   ! The direct solver includes the charge constraint
-   if (.not. solver%need_uncons) ndim = mol%nat + 1
 
    allocate(cache)
 
@@ -620,14 +619,14 @@ subroutine test_dadr(error, mol, model)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
          call model%update(mol, error, cache, trans, grad=.false.)
          if (allocated(error)) return
-         call model%get_coulomb_matrix(mol, cache, ndim == mol%nat + 1)
+         call model%get_coulomb_matrix(mol, cache)
          amatr1 = cache%amat
 
          ! Second right-hand side (x+2h)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
          call model%update(mol, error, cache, trans, grad=.false.)
          if (allocated(error)) return
-         call model%get_coulomb_matrix(mol, cache, ndim == mol%nat + 1)
+         call model%get_coulomb_matrix(mol, cache)
          amatr2 = cache%amat
 
          ! Return to original position before calculating left sides
@@ -637,14 +636,14 @@ subroutine test_dadr(error, mol, model)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) - step
          call model%update(mol, error, cache, trans, grad=.false.)
          if (allocated(error)) return
-         call model%get_coulomb_matrix(mol, cache, ndim == mol%nat + 1)
+         call model%get_coulomb_matrix(mol, cache)
          amatl1 = cache%amat
 
          ! Second left-hand side (x-2h)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) - step
          call model%update(mol, error, cache, trans, grad=.false.)
          if (allocated(error)) return
-         call model%get_coulomb_matrix(mol, cache, ndim == mol%nat + 1)
+         call model%get_coulomb_matrix(mol, cache)
          amatl2 = cache%amat
 
          ! Return to original position
@@ -710,11 +709,10 @@ subroutine test_dadL(error, mol, model)
    real(wp), allocatable :: dadr(:, :, :), dadL(:, :, :)
    logical, parameter :: grad = .true.
 
-   ndim = mol%nat
+   ! The Coulomb matrix is always bordered by the charge constraint
+   ndim = mol%nat + 1
    call new_cg_test_solver(mol, model, tol, maxiter, verbosity, solver, error)
    if (allocated(error)) return
-   ! The direct solver includes the charge constraint
-   if (.not. solver%need_uncons) ndim = mol%nat + 1
 
    allocate(cache)
 
@@ -752,7 +750,7 @@ subroutine test_dadL(error, mol, model)
          lattr(:, :) = matmul(eps, trans)
          call model%update(mol, error, cache, lattr, grad=.false.)
          if (allocated(error)) return
-         call model%get_coulomb_matrix(mol, cache, ndim == mol%nat + 1)
+         call model%get_coulomb_matrix(mol, cache)
          if (allocated(error)) exit lp
          amatr = cache%amat
 
@@ -763,7 +761,7 @@ subroutine test_dadL(error, mol, model)
          lattr(:, :) = matmul(eps, trans)
          call model%update(mol, error, cache, lattr, grad=.false.)
          if (allocated(error)) return
-         call model%get_coulomb_matrix(mol, cache, ndim == mol%nat + 1)
+         call model%get_coulomb_matrix(mol, cache)
          if (allocated(error)) exit lp
          amatl = cache%amat
 

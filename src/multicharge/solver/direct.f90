@@ -80,8 +80,8 @@ subroutine solve(self, amat, xvec, vrhs, error, ainv)
    !> Direct solver instance
    class(direct_solver), intent(in) :: self
 
-   !> Symmetric coefficient matrix
-   real(wp), intent(in) :: amat(:, :)
+   !> Coefficient matrix, its leading size(xvec) block is symmetric
+   real(wp), intent(in), contiguous :: amat(:, :)
 
    !> Right-hand side vector
    real(wp), intent(in) :: xvec(:)
@@ -105,9 +105,9 @@ subroutine solve(self, amat, xvec, vrhs, error, ainv)
       write(self%unit, "(a)")
    end if
 
-   ndim = size(amat, 1)
+   ndim = size(xvec)
    allocate(ipiv(ndim))
-   invmat = amat
+   invmat = amat(:ndim, :ndim)
    vrhs(:) = xvec
 
    ! Factorize the coefficient matrix

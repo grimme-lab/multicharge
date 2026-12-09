@@ -123,8 +123,8 @@ subroutine solve(self, amat, xvec, vrhs, error, ainv)
    !> Conjugate gradient solver instance
    class(cg_solver), intent(in) :: self
 
-   !> Symmetric positive-definite coefficient matrix
-   real(wp), intent(in) :: amat(:, :)
+   !> Coefficient matrix, its leading size(xvec) block is SPD
+   real(wp), intent(in), contiguous :: amat(:, :)
 
    !> Right-hand side vector
    real(wp), intent(in) :: xvec(:)
@@ -162,7 +162,7 @@ subroutine solve(self, amat, xvec, vrhs, error, ainv)
    vrhs(:) = prec * xvec
 
    ! Initial residual and preconditioned residual
-   call symv(amat, vrhs, adir)
+   call symv(amat, vrhs, adir, n=ndim)
    res(:) = xvec - adir
    precres(:) = prec * res
    dir(:) = precres
@@ -200,7 +200,7 @@ subroutine solve(self, amat, xvec, vrhs, error, ainv)
          return
       end if
 
-      call symv(amat, dir, adir)
+      call symv(amat, dir, adir, n=ndim)
 
       ! Non-positive curvature breaks down the iteration
       denom = dot(dir, adir)
