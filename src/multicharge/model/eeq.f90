@@ -154,8 +154,6 @@ subroutine update(self, mol, error, cache, trans, grad)
    if (.not. allocated(cache%cn)) allocate(cache%cn(mol%nat))
    if (.not. allocated(cache%vrhs)) allocate(cache%vrhs(mol%nat + 1))
 
-   cache%grad = grad
-
    ! Refer CN arrays in cache
    if (grad) then
       if (.not. allocated(cache%dcndr)) allocate(cache%dcndr(3, mol%nat, mol%nat))
@@ -263,6 +261,11 @@ subroutine get_coulomb_matrix(self, mol, cache)
 
    !> Cache for the charge model
    type(mchrg_cache), intent(inout) :: cache
+
+   ! Bordered by the total charge constraint
+   if (.not. allocated(cache%amat)) then
+      allocate(cache%amat(mol%nat + 1, mol%nat + 1))
+   end if
 
    if (any(mol%periodic)) then
       call get_amat_pbc(self, mol, cache%wsc, cache%ewald, cache%amat)
@@ -720,11 +723,6 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    real(wp) :: c, weight
    real(wp), allocatable :: dEdcn(:), dcndr(:, :), work(:, :), trans(:, :)
    real(wp), allocatable :: diagonal(:, :, :)
-
-   if (.not. allocated(cache%dcndr)) then
-      call fatal_error(error, "Incompatible EEQ response cache")
-      return
-   end if
 
    ! Coordination number contribution through the electronegativity vector
    nat = mol%nat

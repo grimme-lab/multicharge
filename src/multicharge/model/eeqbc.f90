@@ -22,7 +22,7 @@
 !> *J. Chem. Phys.*, **2025**, 162, 214109.
 !> DOI: [10.1063/5.0268978](https://dx.doi.org/10.1063/5.0268978)
 module multicharge_model_eeqbc
-   use mctc_env, only: error_type, fatal_error, wp
+   use mctc_env, only: error_type, wp
    use mctc_io, only: structure_type
    use mctc_io_constants, only: pi
    use mctc_io_math, only: outerprod
@@ -539,11 +539,6 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    real(wp), allocatable :: dEdcn(:), dEdqloc(:), second(:, :)
    real(wp), allocatable :: mixed(:, :, :), mixed_loc(:, :, :)
 
-   if (.not. allocated(cache%dcndr) .or. .not. allocated(cache%dqlocdr)) then
-      call fatal_error(error, "Incompatible EEQBC response cache")
-      return
-   end if
-
    nat = mol%nat
    periodic = any(mol%periodic)
    allocate(width(nat), dw(nat), v(nat), hard(nat), dh(nat), ddh(nat))
@@ -661,6 +656,11 @@ subroutine get_coulomb_matrix(self, mol, cache)
 
    !> Cache for the charge model
    type(mchrg_cache), intent(inout) :: cache
+
+   ! Bordered by the total charge constraint
+   if (.not. allocated(cache%amat)) then
+      allocate(cache%amat(mol%nat + 1, mol%nat + 1))
+   end if
 
    if (any(mol%periodic)) then
       call get_amat_3d(self, mol, cache%wsc, cache%dtrans, cache%cn, cache%qloc, &

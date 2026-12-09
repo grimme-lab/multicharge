@@ -235,13 +235,6 @@ subroutine solve(self, mol, solver, cache, error, &
    grad = present(gradient) .and. present(sigma)
    cpq = present(dqdr) .and. present(dqdL)
 
-   ! Derivatives need a cache updated with CN and local charge derivatives
-   if ((grad .or. cpq) .and. .not. cache%grad) then
-      call fatal_error(error, "Gradients and charge derivatives require "//&
-         & "a cache updated with derivatives (grad=.true.)")
-      return
-   end if
-
    print_level = 0
    if (present(verbosity)) print_level = verbosity
    print_unit = output_unit
@@ -257,12 +250,6 @@ subroutine solve(self, mol, solver, cache, error, &
 
    call tmr%push("total")
 
-   ! The bordered matrix changes size only with the number of atoms
-   if (allocated(cache%amat)) then
-      if (size(cache%amat, 1) /= ndim) deallocate(cache%amat)
-   end if
-   if (.not. allocated(cache%amat)) allocate(cache%amat(ndim, ndim))
-
    ! Setup the linear system
    call tmr%push("setup")
    call self%get_coulomb_matrix(mol, cache)
@@ -272,6 +259,7 @@ subroutine solve(self, mol, solver, cache, error, &
 
    call tmr%push("solve")
    if (solver%need_uncons) then
+      ! Solvers of the unconstrained systems apply the charge constraint afterwards
       if (allocated(cache%ainv)) deallocate(cache%ainv)
       allocate(ones(mol%nat), qunit(mol%nat), qchi(mol%nat))
       ones(:) = 1.0_wp
@@ -383,24 +371,6 @@ subroutine add_charge_hessian(self, mol, error, weights, hessian, cache)
    real(wp), allocatable :: dadr(:, :, :), dadL(:, :, :)
 
    nat = mol%nat
-   if (size(weights) /= nat .or. any(shape(hessian) /= 3 * nat)) then
-      call fatal_error(error, &
-         & "Invalid dimensions for charge Hessian contraction")
-      return
-   end if
-   if (.not. allocated(cache%vrhs) .or. .not. allocated(cache%ainv) &
-      & .or. .not. allocated(cache%dqdr) .or. .not. allocated(cache%cn)) then
-      call fatal_error(error, &
-         & "Charge Hessian requires a response cache from get_charges")
-      return
-   end if
-   if (size(cache%vrhs) /= nat + 1 .or. any(shape(cache%ainv) /= nat + 1) &
-      & .or. any(shape(cache%dqdr) /= [3, nat, nat])) then
-      call fatal_error(error, &
-         & "Charge response cache has incompatible dimensions")
-      return
-   end if
-
    allocate(adj(nat + 1), rhs(nat + 1))
    rhs(:nat) = weights
    rhs(nat + 1) = 0.0_wp

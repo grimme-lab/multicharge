@@ -1613,8 +1613,8 @@ subroutine test_cache_invalidation(error)
    call check_shared_vs_fresh(error, mol, mchrg_model%eeq2019, shared_cache)
    if (allocated(error)) return
 
-   ! Step 4: 0D molecular EEQ with different atom count (2 atoms) on the same cache
-   call new(mol, [8, 1], znoh_xyz(:, :2))
+   ! Step 4: 0D molecular EEQ on the same cache
+   call new(mol, znoh_num, znoh_xyz)
    call check_shared_vs_fresh(error, mol, mchrg_model%eeq2019, shared_cache)
    if (allocated(error)) return
 

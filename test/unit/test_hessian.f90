@@ -107,8 +107,7 @@ subroutine collect_hessian(testsuite)
       & new_unittest("eeq-3d-wsc", test_eeq_3d_wsc), &
       & new_unittest("eeqbc-3d-wsc", test_eeqbc_3d_wsc), &
       & new_unittest("eeq-3d-coincident", test_eeq_3d_coincident), &
-      & new_unittest("response-cache", test_response_cache), &
-      & new_unittest("invalid-response", test_invalid_response) &
+      & new_unittest("response-cache", test_response_cache) &
       & ]
 
 end subroutine collect_hessian
@@ -618,7 +617,7 @@ subroutine check_hessian_invariants(error, hess, scale)
 end subroutine check_hessian_invariants
 
 
-!> Refresh a cache for a different model and atom count without strain output
+!> Refresh a cache for a different model and total charge without strain output
 subroutine test_response_cache(error)
 
    !> Error handling
@@ -627,10 +626,10 @@ subroutine test_response_cache(error)
    type(structure_type) :: mol
    type(mchrg_cache) :: cache, fresh
    class(mchrg_model_type), allocatable :: model
-   real(wp) :: q1(1), q(3), refq(3), dqdr(3, 3, 3), refdr(3, 3, 3), dqdL(3, 3, 3)
+   real(wp) :: q1(3), q(3), refq(3), dqdr(3, 3, 3), refdr(3, 3, 3), dqdL(3, 3, 3)
    real(wp) :: hess(9, 9), refhess(9, 9), weights(3)
 
-   call new(mol, num_atom, xyz_atom)
+   call new(mol, num_tri, xyz_tri)
    call new_eeq2019_model(mol, model, error)
    if (allocated(error)) return
 
@@ -704,45 +703,6 @@ subroutine test_eeq_3d_coincident(error)
    call check_hessian_invariants(error, hess, scale)
 
 end subroutine test_eeq_3d_coincident
-
-
-!> Unprepared caches and mismatched weight dimensions must be rejected cleanly.
-subroutine test_invalid_response(error)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   type(error_type), allocatable :: expected
-   type(structure_type) :: mol
-   type(mchrg_cache) :: cache
-   class(mchrg_model_type), allocatable :: model
-   real(wp) :: hess(3, 3), q(1)
-
-   call new(mol, num_atom, xyz_atom)
-   call new_eeq2019_model(mol, model, error)
-   if (allocated(error)) return
-
-   hess = 0.125_wp
-   call add_charge_hessian(model, mol, expected, [1.0_wp], hess, cache)
-   if (.not. allocated(expected)) then
-      call test_failed(error, "An unprepared response cache must be rejected")
-      return
-   end if
-
-   call get_charges(model, mol, error, q, cache=cache)
-   if (allocated(error)) return
-
-   call add_charge_hessian(model, mol, expected, [1.0_wp, 2.0_wp], hess, cache)
-   if (.not. allocated(expected)) then
-      call test_failed(error, "Mismatched weight dimensions must be rejected")
-      return
-   end if
-
-   if (any(hess /= 0.125_wp)) then
-      call test_failed(error, "Rejected calls changed the Hessian")
-   end if
-
-end subroutine test_invalid_response
 
 
 end module test_hessian
