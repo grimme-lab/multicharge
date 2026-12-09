@@ -38,6 +38,8 @@ module multicharge_model_type
 
    !> Abstract multicharge model type
    type, abstract :: mchrg_model_type
+      !> Label identifying this charge model
+      character(len=:), allocatable :: label
       !> Electronegativity
       real(wp), allocatable :: chi(:)
       !> Charge width

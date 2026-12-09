@@ -72,6 +72,9 @@ module multicharge_model_eeq
    real(wp), parameter :: sqrt2pi = sqrt(2.0_wp/pi)
    real(wp), parameter :: zero(3) = 0.0_wp
 
+   !> Label of the electronegativity equilibration model
+   character(len=*), parameter :: label_eeq = "EEQ-2019"
+
    !> Threshold for skipping the self-image in direct-space lattice sums
    real(wp), parameter :: eps = sqrt(epsilon(0.0_wp))
 
@@ -119,6 +122,7 @@ subroutine new_eeq_model(self, mol, error, chi, rad, eta, kcnchi, &
    !> Maximum CN cutoff for CN
    real(wp), intent(in), optional :: cn_max
 
+   self%label = label_eeq
    self%chi = chi
    self%rad = rad
    self%eta = eta

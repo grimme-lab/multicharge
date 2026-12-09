@@ -103,6 +103,9 @@ module multicharge_model_eeqbc
    !> Default exponent of error function in bond capacitance
    real(wp), parameter :: default_kbc = 0.65_wp
 
+   !> Label of the bond capacitor electronegativity equilibration model
+   character(len=*), parameter :: label_eeqbc = "EEQBC-2025"
+
 
 contains
 
@@ -172,6 +175,7 @@ subroutine new_eeqbc_model(self, mol, error, chi, rad, &
    !> Exponent of the distance normalization
    real(wp), intent(in), optional :: norm_exp
 
+   self%label = label_eeqbc
    self%chi = chi
    self%rad = rad
    self%eta = eta
