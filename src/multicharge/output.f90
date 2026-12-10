@@ -41,7 +41,7 @@ subroutine write_ascii_model(unit, mol, model)
    integer :: isp
    real(wp), parameter :: sqrt2pi = sqrt(2.0_wp/pi)
 
-   write(unit, '(a, ":")') "Charge model parameter"
+   write(unit, '(a, ":")') model%label // " charge model parameters"
    write(unit, '(54("-"))')
    write(unit, "(a4,5x,*(1x,a10))") "Z", "chi/Eh", "kcn_chi/Eh", "eta/Eh", "rad/AA"
    write(unit, '(54("-"))')
@@ -90,7 +90,7 @@ subroutine write_ascii_properties(unit, mol, model, cn, qvec)
 
 end subroutine write_ascii_properties
 
-subroutine write_ascii_results(unit, mol, energy, gradient, sigma)
+subroutine write_ascii_results(unit, mol, energy, gradient, sigma, dqdr, dqdL)
 
    !> Unit for output
    integer, intent(in) :: unit
@@ -102,11 +102,18 @@ subroutine write_ascii_results(unit, mol, energy, gradient, sigma)
    real(wp), intent(in), optional :: gradient(:, :)
    real(wp), intent(in), optional :: sigma(:, :)
 
-   integer :: iat, isp
-   logical :: grad
+   !> Derivative of the partial charges w.r.t. the Cartesian coordinates
+   real(wp), intent(in), optional :: dqdr(:, :, :)
+
+   !> Derivative of the partial charges w.r.t. strain deformations
+   real(wp), intent(in), optional :: dqdL(:, :, :)
+
+   integer :: iat, jat, isp, jsp
+   logical :: grad, qgrad
    character(len=1), parameter :: comp(3) = ["x", "y", "z"]
 
    grad = present(gradient) .and. present(sigma)
+   qgrad = present(dqdr) .and. present(dqdL)
 
    write(unit, '(a,":", t25, es20.13, 1x, a)') &
       & "Electrostatic energy", sum(energy), "Eh"
@@ -138,13 +145,54 @@ subroutine write_ascii_results(unit, mol, energy, gradient, sigma)
       write(unit, "(a)")
    end if
 
+   if (qgrad) then
+      write(unit, '(a,":", t25, es20.13, 1x, a)') &
+         & "Charge gradient norm", norm2(dqdr), "a.u./a0"
+      write(unit, '(68("-"))')
+      write(unit, "(a6,1x,a4,3x,a6,1x,a4,3x,*(1x,a12))") &
+         & "#", "Z", "#", "A", "dQ(Z)/dx(A)", "dQ(Z)/dy(A)", "dQ(Z)/dz(A)"
+      write(unit, '(68("-"))')
+      do iat = 1, mol%nat
+         isp = mol%id(iat)
+         do jat = 1, mol%nat
+            jsp = mol%id(jat)
+            write(unit, "(i6,1x,i3,1x,a2,1x,i6,1x,i3,1x,a2,*(2x ,es11.3))") &
+               & iat, mol%num(isp), mol%sym(isp), jat, mol%num(jsp), mol%sym(jsp), &
+               & dqdr(:, jat, iat)
+         end do
+      end do
+      write(unit, '(68("-"))')
+      write(unit, "(a)")
+
+      write(unit, '(a,":")') &
+         & "Charge virial"
+      write(unit, '(58("-"))')
+      write(unit, "(a6,1x,a4,3x,a9,1x,*(1x, a10))") &
+         & "#", "Z", "component", "x", "y", "z"
+      write(unit, '(58("-"))')
+      do iat = 1, mol%nat
+         isp = mol%id(iat)
+         do jat = 1, 3
+            write(unit, "(i6,1x,i3,1x,a2, 2x, a4, 5x,*(es11.3))") &
+               & iat, mol%num(isp), mol%sym(isp), comp(jat), dqdL(:, jat, iat)
+         end do
+      end do
+      write(unit, '(58("-"))')
+      write(unit, "(a)")
+   end if
+
 end subroutine write_ascii_results
 
-subroutine json_results(unit, indentation, energy, gradient, charges, cn)
+subroutine json_results(unit, indentation, energy, gradient, dqdr, dqdL, &
+      & charges, cn)
    integer, intent(in) :: unit
    character(len=*), intent(in), optional :: indentation
    real(wp), intent(in), optional :: energy
    real(wp), intent(in), optional :: gradient(:, :)
+   !> Derivative of the partial charges w.r.t. the Cartesian coordinates
+   real(wp), intent(in), optional :: dqdr(:, :, :)
+   !> Derivative of the partial charges w.r.t. strain deformations
+   real(wp), intent(in), optional :: dqdL(:, :, :)
    real(wp), intent(in), optional :: charges(:)
    real(wp), intent(in), optional :: cn(:)
    character(len=:), allocatable :: indent, version_string
@@ -174,6 +222,20 @@ subroutine json_results(unit, indentation, energy, gradient, charges, cn)
       if (allocated(indent)) write(unit, "(/,a)", advance="no") repeat(indent, 1)
       write(unit, jsonkey, advance="no") "gradient"
       array = reshape(gradient, [size(gradient)])
+      call write_json_array(unit, array, indent)
+   end if
+   if (present(dqdr)) then
+      write(unit, '(",")', advance="no")
+      if (allocated(indent)) write(unit, "(/,a)", advance="no") repeat(indent, 1)
+      write(unit, jsonkey, advance="no") "dq/dr"
+      array = reshape(dqdr, [size(dqdr)])
+      call write_json_array(unit, array, indent)
+   end if
+   if (present(dqdL)) then
+      write(unit, '(",")', advance="no")
+      if (allocated(indent)) write(unit, "(/,a)", advance="no") repeat(indent, 1)
+      write(unit, jsonkey, advance="no") "dq/dL"
+      array = reshape(dqdL, [size(dqdL)])
       call write_json_array(unit, array, indent)
    end if
    if (present(charges)) then

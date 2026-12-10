@@ -33,6 +33,7 @@ tests = [
   'hessian',
   'model',
   'pbc',
+  'solver',
 ]
 
 test_srcs = files(

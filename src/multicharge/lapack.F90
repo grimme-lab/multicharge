@@ -22,7 +22,7 @@ module multicharge_lapack
    implicit none
    private
 
-   public :: sytrf, sytrs, sytri
+   public :: ik, sytrf, sytrs, sytri
 
    interface sytrf
       module procedure :: mchrg_ssytrf

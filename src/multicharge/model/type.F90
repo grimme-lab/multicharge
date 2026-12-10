@@ -23,12 +23,14 @@
 !> General charge model
 module multicharge_model_type
 
-   use mctc_env, only: error_type, fatal_error, wp, ik => IK
+   use, intrinsic :: iso_fortran_env, only : output_unit
+   use mctc_env, only : timer_type, format_time, error_type, fatal_error, wp, ik => IK
    use mctc_io, only: structure_type
    use mctc_ncoord, only: ncoord_type
    use multicharge_blas, only: gemv, symv, gemm
-   use multicharge_lapack, only: sytrf, sytrs, sytri
-   use multicharge_model_cache, only: model_cache, cache_container
+   use multicharge_model_cache, only : mchrg_cache
+   use multicharge_model_hessian, only : add_symmetric_product
+   use multicharge_solver_type, only : mchrg_solver_type
    implicit none
    private
 
@@ -36,6 +38,8 @@ module multicharge_model_type
 
    !> Abstract multicharge model type
    type, abstract :: mchrg_model_type
+      !> Label identifying this charge model
+      character(len=:), allocatable :: label
       !> Electronegativity
       real(wp), allocatable :: chi(:)
       !> Charge width
@@ -59,7 +63,7 @@ module multicharge_model_type
       procedure :: solve
       !> Contract the second charge response with fixed atomic weights
       procedure :: add_charge_hessian
-      !> Model-specific curvature u^T (x_ab - A_ab q)
+      !> Model-specific explicit Hessian
       procedure :: add_model_hessian
       !> Calculate local charges from electronegativity weighted CN
       procedure :: local_charge
@@ -75,286 +79,342 @@ module multicharge_model_type
       procedure(get_coulomb_derivs), deferred :: get_coulomb_derivs
    end type mchrg_model_type
 
+
    abstract interface
-      subroutine update(self, mol, error, cache, cn, qloc, dcndr, dcndL, dqlocdr, dqlocdL)
-         import :: mchrg_model_type, structure_type, error_type, cache_container, wp
+
+      !> Update model-dependent quantities and cache
+      subroutine update(self, mol, error, cache, trans, grad)
+         import :: mchrg_model_type, structure_type, error_type, mchrg_cache, wp
+
+         !> Multicharge model type
          class(mchrg_model_type), intent(in) :: self
+
+         !> Structure type
          type(structure_type), intent(in) :: mol
+
+         !> Error handling
          type(error_type), allocatable, intent(out) :: error
-         type(cache_container), intent(inout) :: cache
-         real(wp), intent(in) :: cn(:)
-         real(wp), intent(in), optional :: qloc(:)
-         real(wp), intent(in), optional :: dcndr(:, :, :)
-         real(wp), intent(in), optional :: dcndL(:, :, :)
-         real(wp), intent(in), optional :: dqlocdr(:, :, :)
-         real(wp), intent(in), optional :: dqlocdL(:, :, :)
+
+         !> Multicharge cache with CN, local charges, and Wigner-Seitz cell
+         type(mchrg_cache), intent(inout) :: cache
+
+         !> Lattice vectors
+         real(wp), intent(in) :: trans(:, :)
+
+         !> Flag to compute derivatives (dcndr, dcndL, dqlocdr, dqlocdL)
+         logical, intent(in) :: grad
       end subroutine update
 
-      subroutine get_coulomb_matrix(self, mol, cache, amat)
-         import :: mchrg_model_type, structure_type, cache_container, wp
+      !> Coulomb interaction matrix (A-matrix) construction
+      subroutine get_coulomb_matrix(self, mol, cache)
+         import :: mchrg_model_type, structure_type, mchrg_cache, wp
+
+         !> Multicharge model type
          class(mchrg_model_type), intent(in) :: self
+
+         !> Structure type
          type(structure_type), intent(in) :: mol
-         type(cache_container), intent(inout) :: cache
-         real(wp), intent(out) :: amat(:, :)
+
+         !> Multicharge cache holding the Coulomb matrix, bordered by the charge constraint
+         type(mchrg_cache), intent(inout) :: cache
       end subroutine get_coulomb_matrix
 
-      subroutine get_coulomb_derivs(self, mol, cache, qvec, dadr, dadL, atrace)
-         import :: mchrg_model_type, structure_type, cache_container, wp
+      !> Coulomb matrix derivatives contracted with charges
+      subroutine get_coulomb_derivs(self, mol, cache, qvec, dadr, dadL)
+         import :: mchrg_model_type, structure_type, mchrg_cache, wp
+
+         !> Multicharge model type
          class(mchrg_model_type), intent(in) :: self
+
+         !> Structure type
          type(structure_type), intent(in) :: mol
-         type(cache_container), intent(inout) :: cache
+
+         !> Multicharge cache with CN, local charges, and capacitance data
+         type(mchrg_cache), intent(inout) :: cache
+
+         !> Charges contracted with the Coulomb-matrix derivatives
          real(wp), intent(in) :: qvec(:)
-         real(wp), intent(out) :: dadr(:, :, :), dadL(:, :, :), atrace(:, :)
+
+         !> Coulomb matrix derivatives w.r.t positions
+         real(wp), intent(out), contiguous :: dadr(:, :, :)
+
+         !> Coulomb matrix derivatives w.r.t lattice vectors
+         real(wp), intent(out), contiguous :: dadL(:, :, :)
       end subroutine get_coulomb_derivs
 
+      !> Electronegativity vector construction
       subroutine get_xvec(self, mol, cache, xvec)
-         import :: mchrg_model_type, cache_container, structure_type, wp
+         import :: mchrg_model_type, mchrg_cache, structure_type, wp
+
+         !> Multicharge model type
          class(mchrg_model_type), intent(in) :: self
+
+         !> Structure type
          type(structure_type), intent(in) :: mol
-         type(cache_container), intent(inout) :: cache
+
+         !> Multicharge cache with CN, local charges, and capacitance data
+         type(mchrg_cache), intent(inout) :: cache
+
+         !> Electronegativity vector, total charge in the last entry
          real(wp), intent(out) :: xvec(:)
       end subroutine get_xvec
 
+      !> Derivatives of electronegativity vector
       subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
-         import :: mchrg_model_type, structure_type, cache_container, wp
+         import :: mchrg_model_type, structure_type, mchrg_cache, wp
+
+         !> Multicharge model type
          class(mchrg_model_type), intent(in) :: self
+
+         !> Structure type
          type(structure_type), intent(in) :: mol
-         type(cache_container), intent(inout) :: cache
+
+         !> Multicharge cache with CN, local charges, and capacitance data
+         type(mchrg_cache), intent(inout) :: cache
+
+         !> Electronegativity derivatives w.r.t positions
          real(wp), intent(out), contiguous :: dxdr(:, :, :)
+
+         !> Electronegativity derivatives w.r.t lattice vectors
          real(wp), intent(out), contiguous :: dxdL(:, :, :)
       end subroutine get_xvec_derivs
    end interface
 
 contains
 
-subroutine solve(self, mol, error, cn, qloc, dcndr, dcndL, dqlocdr, dqlocdL, &
-   & energy, gradient, sigma, qvec, dqdr, dqdL, response)
+!> Solve the charge model equations for the system prepared in the cache
+subroutine solve(self, mol, solver, cache, error, &
+   & energy, gradient, sigma, qvec, dqdr, dqdL, verbosity, unit)
+
    !> Electronegativity equilibration model
    class(mchrg_model_type), intent(in) :: self
+
    !> Molecular structure data
    type(structure_type), intent(in) :: mol
+
+   !> Linear system solver
+   class(mchrg_solver_type), intent(in) :: solver
+
+   !> Cache prepared by the model update
+   type(mchrg_cache), intent(inout) :: cache
+
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
-   !> Coordination number
-   real(wp), intent(in), contiguous :: cn(:)
-   !> Local atomic partial charges
-   real(wp), intent(in), contiguous :: qloc(:)
-   !> Optional derivative of the coordination number w.r.t. atomic positions
-   real(wp), intent(in), contiguous, optional :: dcndr(:, :, :)
-   !> Optional derivative of the coordination number w.r.t. lattice vectors
-   real(wp), intent(in), contiguous, optional :: dcndL(:, :, :)
-   !> Optional derivative of the local atomic partial charges w.r.t. atomic positions
-   real(wp), intent(in), contiguous, optional :: dqlocdr(:, :, :)
-   !> Optional derivative of the local atomic partial charges w.r.t. lattice vectors
-   real(wp), intent(in), contiguous, optional :: dqlocdL(:, :, :)
-   !> Optional atomic partial charges result
-   real(wp), intent(out), contiguous, optional :: qvec(:)
+
    !> Optional electrostatic energy result
    real(wp), intent(inout), contiguous, optional :: energy(:)
+
    !> Optional gradient for electrostatic energy
    real(wp), intent(inout), contiguous, optional :: gradient(:, :)
+
    !> Optional stress tensor for electrostatic energy
    real(wp), intent(inout), contiguous, optional :: sigma(:, :)
+
+   !> Optional atomic partial charges result
+   real(wp), intent(out), contiguous, optional :: qvec(:)
+
    !> Optional derivative of the atomic partial charges w.r.t. atomic positions
    real(wp), intent(out), contiguous, optional :: dqdr(:, :, :)
+
    !> Optional derivative of the atomic partial charges w.r.t. lattice vectors
    real(wp), intent(out), contiguous, optional :: dqdL(:, :, :)
 
-   !> Retain data for a subsequent weighted second-response calculation
-   type(cache_container), optional, target, intent(inout) :: response
+   !> Optional print verbosity level
+   integer, intent(in), optional :: verbosity
 
-   integer :: ic, jc, iat, ndim
-   logical :: grad, cpq, dcn
-   integer(ik) :: info
-   integer(ik), allocatable :: ipiv(:)
+   !> Optional output unit
+   integer, intent(in), optional :: unit
 
-   ! Variables for solving ES equation
-   real(wp), allocatable :: xvec(:), vrhs(:), amat(:, :)
-   real(wp), allocatable :: ainv(:, :), jmat(:, :)
-   ! Gradients
-   real(wp), allocatable :: dadr(:, :, :), dadL(:, :, :), atrace(:, :)
-   real(wp), allocatable :: dxdr(:, :, :), dxdL(:, :, :)
-   type(cache_container), target :: local_cache
-   type(cache_container), pointer :: cache
+   integer :: iat, ndim, print_level, print_unit
+   logical :: grad, cpq
+   real(wp) :: lambda
+   real(wp), allocatable :: xvec(:), ones(:), qunit(:), qchi(:)
+   real(wp), allocatable :: dxdr(:, :, :), dxdL(:, :, :), dadr(:, :, :), dadL(:, :, :)
+   real(wp), allocatable :: daqxdr(:, :, :), daqxdL(:, :, :)
+   type(timer_type) :: tmr
 
    ! Calculate gradient if the respective arrays are present
-   dcn = present(dcndr) .and. present(dcndL)
-   grad = present(gradient) .and. present(sigma) .and. dcn
-   cpq = ((present(dqdr) .and. present(dqdL)) .or. present(response)) .and. dcn
+   grad = present(gradient) .and. present(sigma)
+   cpq = present(dqdr) .and. present(dqdL)
 
-   cache => local_cache
-   if (present(response)) then
-      cache => response
-      if (allocated(cache%qvec)) deallocate(cache%qvec)
-      if (allocated(cache%ainv)) deallocate(cache%ainv)
-      if (allocated(cache%dqdr)) deallocate(cache%dqdr)
-      if (allocated(cache%raw)) deallocate(cache%raw)
-      if (.not. dcn) then
-         call fatal_error(error, "Retaining charge response requires CN derivatives")
-         return
-      end if
+   print_level = 0
+   if (present(verbosity)) print_level = verbosity
+   print_unit = output_unit
+   if (present(unit)) print_unit = unit
+
+   ! Solvers of the unconstrained systems apply the charge constraint afterwards
+   if (cpq .and. solver%need_uncons) then
+      call fatal_error(error, "Charge derivatives require the inverse "//&
+         & "matrix, which is not available with an iterative solver")
+      return
    end if
-
-   ! Update cache
-   call self%update(mol, error, cache, cn, qloc, dcndr, dcndL, dqlocdr, dqlocdL)
-   if (allocated(error)) return
-
-   ! Setup the Coulomb matrix
    ndim = mol%nat + 1
-   allocate(amat(ndim, ndim))
-   call self%get_coulomb_matrix(mol, cache, amat)
 
-   ! Get RHS of ES equation
+   call tmr%push("total")
+
+   ! Setup the linear system
+   call tmr%push("setup")
+   call self%get_coulomb_matrix(mol, cache)
    allocate(xvec(ndim))
    call self%get_xvec(mol, cache, xvec)
+   call tmr%pop
 
-   vrhs = xvec
-   ainv = amat
+   call tmr%push("solve")
+   if (solver%need_uncons) then
+      ! Solvers of the unconstrained systems apply the charge constraint afterwards
+      if (allocated(cache%ainv)) deallocate(cache%ainv)
+      allocate(ones(mol%nat), qunit(mol%nat), qchi(mol%nat))
+      ones(:) = 1.0_wp
 
-   ! Factorize the Coulomb matrix
-   allocate(ipiv(ndim))
-   call sytrf(ainv, ipiv, info=info, uplo="l")
-   if (info /= 0) then
-      call fatal_error(error, "Bunch-Kaufman factorization failed.")
-      return
-   end if
+      ! Response to a uniform unit potential: A*qunit = 1
+      call solver%solve(cache%amat, ones, qunit, error)
+      if (allocated(error)) return
 
-   if (cpq) then
-      ! Inverted matrix is needed for coupled-perturbed equations
-      call sytri(ainv, ipiv, info=info, uplo="l")
-      if (info /= 0) then
-         call fatal_error(error, "Inversion of factorized matrix failed.")
-         return
-      end if
-      ! Solve the linear system
-      call symv(ainv, xvec, vrhs, uplo="l")
-      do ic = 1, ndim
-         do jc = ic + 1, ndim
-            ainv(ic, jc) = ainv(jc, ic)
-         end do
-      end do
+      ! Response to the electronegativities: A*qchi = x
+      call solver%solve(cache%amat, xvec(:mol%nat), qchi, error)
+      if (allocated(error)) return
+
+      ! Lagrange multiplier enforcing the total charge
+      lambda = (sum(qchi) - mol%charge) / (sum(qunit) + tiny(1.0_wp))
+      cache%vrhs(:mol%nat) = qchi - lambda * qunit
+      cache%vrhs(mol%nat + 1) = lambda
+   else if (cpq) then
+      ! The inverse matrix is needed for the charge derivatives
+      if (.not. allocated(cache%ainv)) allocate(cache%ainv(ndim, ndim))
+      call solver%solve(cache%amat, xvec, cache%vrhs, error, cache%ainv)
+      if (allocated(error)) return
    else
-      ! Solve the linear system
-      call sytrs(ainv, vrhs, ipiv, info=info, uplo="l")
-      if (info /= 0) then
-         call fatal_error(error, "Solution of linear system failed.")
-         return
-      end if
-
+      if (allocated(cache%ainv)) deallocate(cache%ainv)
+      call solver%solve(cache%amat, xvec, cache%vrhs, error)
+      if (allocated(error)) return
    end if
+   call tmr%pop
 
+   ! Partial charges if present
    if (present(qvec)) then
-      qvec(:) = vrhs(:mol%nat)
+      qvec(:) = cache%vrhs(:mol%nat)
    end if
 
+   ! Electrostatic energy
    if (present(energy)) then
-      ! Extract only the Coulomb matrix without the constraints
-      allocate(jmat(mol%nat, mol%nat))
-      jmat = amat(:mol%nat, :mol%nat)
-      call symv(jmat, vrhs(:mol%nat), xvec(:mol%nat), &
-         & alpha=0.5_wp, beta=-1.0_wp, uplo="l")
-      energy(:) = energy(:) + vrhs(:mol%nat) * xvec(:mol%nat)
+      call tmr%push("energy")
+      call symv(cache%amat, cache%vrhs, xvec, alpha=0.5_wp, beta=-1.0_wp, &
+         & uplo="l", n=mol%nat)
+      energy(:) = energy(:) + cache%vrhs(:mol%nat) * xvec(:mol%nat)
+      call tmr%pop
    end if
 
-   ! Allocate and get amat derivatives
+   ! Allocate and get amat and xvec derivatives
    if (grad .or. cpq) then
-      allocate(dadr(3, mol%nat, ndim), dadL(3, 3, ndim), atrace(3, mol%nat))
+      call tmr%push("derivatives")
       allocate(dxdr(3, mol%nat, ndim), dxdL(3, 3, ndim))
       call self%get_xvec_derivs(mol, cache, dxdr, dxdL)
-      call self%get_coulomb_derivs(mol, cache, vrhs, dadr, dadL, atrace)
-      do iat = 1, mol%nat
-         dadr(:, iat, iat) = atrace(:, iat) + dadr(:, iat, iat)
-      end do
+      allocate(dadr(3, mol%nat, ndim), dadL(3, 3, ndim))
+      call self%get_coulomb_derivs(mol, cache, cache%vrhs, dadr, dadL)
+      call tmr%pop
    end if
 
+   ! Calculate gradients if requested
    if (grad) then
+      call tmr%push("gradient")
       gradient = 0.0_wp
-      call gemv(dadr(:, :, :mol%nat), vrhs(:mol%nat), gradient, beta=1.0_wp, alpha=0.5_wp)
-      call gemv(dxdr(:, :, :mol%nat), vrhs(:mol%nat), gradient, beta=1.0_wp, alpha=-1.0_wp)
-      call gemv(dadL, vrhs, sigma, beta=1.0_wp, alpha=0.5_wp)
-      call gemv(dxdL, vrhs, sigma, beta=1.0_wp, alpha=-1.0_wp)
+      call gemv(dadr(:, :, :mol%nat), cache%vrhs(:mol%nat), gradient, &
+         & beta=1.0_wp, alpha=0.5_wp)
+      call gemv(dxdr(:, :, :mol%nat), cache%vrhs(:mol%nat), gradient, &
+         & beta=1.0_wp, alpha=-1.0_wp)
+      call gemv(dadL(:, :, :mol%nat), cache%vrhs(:mol%nat), sigma, &
+         & beta=1.0_wp, alpha=0.5_wp)
+      call gemv(dxdL(:, :, :mol%nat), cache%vrhs(:mol%nat), sigma, &
+         & beta=1.0_wp, alpha=-1.0_wp)
+      call tmr%pop
    end if
 
+   ! Calculate charge derivatives if requested
    if (cpq) then
+      call tmr%push("charge derivatives")
+      allocate(daqxdr(3, mol%nat, ndim), daqxdL(3, 3, ndim), source=0.0_wp)
       do iat = 1, mol%nat
-         dadr(:, :, iat) = -dxdr(:, :, iat) + dadr(:, :, iat)
-         dadL(:, :, iat) = -dxdL(:, :, iat) + dadL(:, :, iat)
+         daqxdr(:, :, iat) = dxdr(:, :, iat) - dadr(:, :, iat)
+         daqxdL(:, :, iat) = dxdL(:, :, iat) - dadL(:, :, iat)
       end do
-
-      if (present(dqdL)) call gemm(dadL, ainv(:, :mol%nat), dqdL, alpha=-1.0_wp)
-      if (present(response)) then
-         allocate(cache%dqdr(3, mol%nat, mol%nat))
-         call gemm(dadr, ainv(:, :mol%nat), cache%dqdr, alpha=-1.0_wp)
-         if (present(dqdr)) dqdr(:, :, :) = cache%dqdr
-         call move_alloc(vrhs, cache%qvec)
-         call move_alloc(ainv, cache%ainv)
-      else
-         call gemm(dadr, ainv(:, :mol%nat), dqdr, alpha=-1.0_wp)
-      end if
+      call gemm(daqxdr, cache%ainv(:, :mol%nat), dqdr, alpha=1.0_wp)
+      call gemm(daqxdL, cache%ainv(:, :mol%nat), dqdL, alpha=1.0_wp)
+      call tmr%pop
    end if
+
+   call tmr%pop
+   if (print_level > 1) call write_timings(print_unit, tmr)
+
 end subroutine solve
 
-!> Add the Cartesian charge Hessian contracted with fixed weights and lattice.
-!> Ay=x, A^T u=(weights,0): H_ab=u^T(x_ab-A_ab y-A_a y_b-A_b y_a).
+!> Add H_ab = u^T (x_ab - A_ab q - A_a q_b - A_b q_a) with A^T u = (weights, 0)
 subroutine add_charge_hessian(self, mol, error, weights, hessian, cache)
-   use multicharge_model_hessian, only: add_symmetric_product
-   class(mchrg_model_type), intent(in) :: self
-   type(structure_type), intent(in) :: mol
-   type(error_type), allocatable, intent(out) :: error
-   real(wp), intent(in) :: weights(:)
-   real(wp), intent(inout) :: hessian(:, :)
-   type(cache_container), target, intent(inout) :: cache
 
-   integer :: nat, iat
-   real(wp), allocatable :: adj(:), rhs(:), dadL(:, :,:), atrace(:, :)
-   real(wp), allocatable, target :: dadr(:, :, :)
-   real(wp), pointer :: da(:, :), dq(:, :)
+   !> Multicharge model type
+   class(mchrg_model_type), intent(in) :: self
+
+   !> Molecular structure data
+   type(structure_type), intent(in) :: mol
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   !> Atomic weights contracted with the second charge response
+   real(wp), intent(in) :: weights(:)
+
+   !> Cartesian Hessian matrix
+   real(wp), intent(inout) :: hessian(:, :)
+
+   !> Response cache retained by get_charges
+   type(mchrg_cache), intent(inout) :: cache
+
+   integer :: nat
+   real(wp), allocatable :: adj(:), rhs(:)
+   real(wp), allocatable :: dadr(:, :, :), dadL(:, :, :)
 
    nat = mol%nat
-   if (size(weights) /= nat .or. any(shape(hessian) /= 3*nat)) then
-      call fatal_error(error, "Invalid dimensions for charge Hessian contraction")
-      return
-   end if
-   if (.not. allocated(cache%qvec) .or. .not. allocated(cache%ainv) &
-      & .or. .not. allocated(cache%dqdr) .or. .not. allocated(cache%raw)) then
-      call fatal_error(error, "Charge Hessian requires a response cache from get_charges")
-      return
-   end if
-   if (size(cache%qvec) /= nat+1 .or. any(shape(cache%ainv) /= nat+1) &
-      & .or. any(shape(cache%dqdr) /= [3, nat, nat])) then
-      call fatal_error(error, "Charge response cache has incompatible dimensions")
-      return
-   end if
-
-   allocate(adj(nat+1), rhs(nat+1))
+   allocate(adj(nat + 1), rhs(nat + 1))
    rhs(:nat) = weights
-   rhs(nat+1) = 0.0_wp
+   rhs(nat + 1) = 0.0_wp
    call symv(cache%ainv, rhs, adj, uplo="l")
+   ! Explicit Hessian: second derivatives of x and A at fixed adjoint and charges
    call self%add_model_hessian(mol, error, cache, adj, hessian)
    if (allocated(error)) return
 
-   ! Reuse the first derivative action with the adjoint in place of the charges.
-   allocate(dadr(3, nat, nat+1), dadL(3, 3, nat+1), atrace(3, nat))
-   call self%get_coulomb_derivs(mol, cache, adj, dadr, dadL, atrace)
-   do iat = 1, nat
-      dadr(:, iat, iat) = dadr(:, iat, iat) + atrace(:, iat)
-   end do
-   da(1:3*nat, 1:nat+1) => dadr
-   dq(1:3*nat, 1:nat) => cache%dqdr
-   call add_symmetric_product(da(:, :nat), dq, hessian, alpha=-1.0_wp)
+   ! Implicit Hessian: response of the charges to the geometry, dq/dr,
+   ! contracted with the adjoint derivative
+   allocate(dadr(3, nat, nat + 1), dadL(3, 3, nat + 1))
+   call self%get_coulomb_derivs(mol, cache, adj, dadr, dadL)
+   call add_symmetric_product(reshape(dadr(:, :, :nat), [3 * nat, nat]), &
+      & reshape(cache%dqdr, [3 * nat, nat]), hessian, alpha=-1.0_wp)
+
 end subroutine add_charge_hessian
 
 
-!> Concrete models override this curvature contraction when supported.
+!> Model-specific explicit Hessian, unsupported by default
 subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
+
+   !> Multicharge model type
    class(mchrg_model_type), intent(in) :: self
+
+   !> Molecular structure data
    type(structure_type), intent(in) :: mol
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
-   type(cache_container), intent(inout) :: cache
+
+   !> Response cache retained by get_charges
+   type(mchrg_cache), intent(inout) :: cache
+
+   !> Adjoint vector
    real(wp), intent(in) :: adj(:)
+
+   !> Cartesian Hessian matrix
    real(wp), intent(inout) :: hessian(:, :)
 
-   call fatal_error(error, "Analytical charge Hessian is not implemented for this model")
+   call fatal_error(error, &
+      & "Analytical charge Hessian is not implemented for this model")
+
 end subroutine add_model_hessian
 
 
@@ -387,5 +447,33 @@ subroutine local_charge(self, mol, trans, qloc, dqlocdr, dqlocdL)
    qloc = qloc + mol%charge / real(mol%nat, wp)
 
 end subroutine local_charge
+
+
+!> Write the timings of the charge model solve
+subroutine write_timings(unit, timer)
+
+   !> Output unit
+   integer, intent(in) :: unit
+
+   !> Timer holding the accumulated times of all steps
+   type(timer_type), intent(in) :: timer
+
+   character(len=*), parameter :: labels(*) = [character(len=20) :: &
+      & "setup", "solve", "energy", "derivatives", "gradient", "charge derivatives"]
+   integer :: it
+   real(wp) :: ttime, stime
+
+   ttime = timer%get("total")
+   write(unit, "(a)") "Timings"
+   write(unit, "(1x, a, 16x, a)") "total:", format_time(ttime)
+   do it = 1, size(labels)
+      stime = timer%get(trim(labels(it)))
+      if (stime <= epsilon(0.0_wp)) cycle
+      write(unit, "(1x, '- ', a, a, ' (', i3, '%)')") labels(it), format_time(stime), &
+         & int(stime / ttime * 100)
+   end do
+   write(unit, "(a)")
+
+end subroutine write_timings
 
 end module multicharge_model_type

@@ -201,8 +201,7 @@ subroutine add_chain_hessian(dzdr, mixed, hessian, second)
 end subroutine add_chain_hessian
 
 
-!> Add alpha * (A B^T + B A^T), computing the transposed product only once.
-!> Preserve the existing Hessian, including any asymmetric contribution.
+!> Add alpha * (A B^T + B A^T) to the Hessian, computing A B^T only once
 subroutine add_symmetric_product(a, b, hessian, alpha)
 
    !> Left factor matrix

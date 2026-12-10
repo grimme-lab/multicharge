@@ -19,12 +19,15 @@
 
 !> Interface to the charge models
 module multicharge_charge
+   use, intrinsic :: iso_fortran_env, only : output_unit
    use mctc_cutoff, only : get_lattice_points
    use mctc_env, only : error_type, wp
    use mctc_io, only : structure_type
-   use multicharge_model, only : mchrg_model_type
-   use multicharge_model_cache, only : cache_container
+   use multicharge_model_cache, only : mchrg_cache
+   use multicharge_model_type, only : mchrg_model_type
    use multicharge_param, only : new_eeq2019_model, new_eeqbc2025_model
+   use multicharge_solver_direct, only : direct_solver, new_direct_solver, &
+      & direct_input
    implicit none
    private
 
@@ -55,47 +58,74 @@ subroutine get_charges(mchrg_model, mol, error, qvec, dqdr, dqdL, cache)
    !> Derivative of the partial charges w.r.t. strain deformations
    real(wp), intent(out), contiguous, optional :: dqdL(:, :, :)
 
-   !> Retain the solution and Cartesian response for add_charge_hessian.
-   !> Recompute after any change to the geometry, charge, or model.
-   type(cache_container), intent(inout), optional :: cache
+   !> Response cache for add_charge_hessian, discarded on entry
+   type(mchrg_cache), intent(inout), optional, target :: cache
 
+   type(mchrg_cache), target :: local_cache
+   type(mchrg_cache), pointer :: ptr
    logical :: grad
-   real(wp), allocatable :: cn(:), dcndr(:, :, :), dcndL(:, :, :)
-   real(wp), allocatable :: qloc(:), dqlocdr(:, :, :), dqlocdL(:, :, :)
    real(wp), allocatable :: trans(:, :)
+   real(wp), allocatable :: dqdr_resp(:, :, :), dqdL_resp(:, :, :)
+   type(direct_solver) :: solver
 
-   grad = (present(dqdr) .and. present(dqdL)) .or. present(cache)
+   call new_direct_solver(solver, direct_input())
 
-   allocate(cn(mol%nat), qloc(mol%nat))
-   if (grad) then
-      allocate(dcndr(3, mol%nat, mol%nat), dcndL(3, 3, mol%nat))
-      allocate (dqlocdr(3, mol%nat, mol%nat), dqlocdL(3, 3, mol%nat))
+   if (present(cache)) then
+      ! Discard state retained from an earlier call
+      cache = local_cache
+      ptr => cache
+   else
+      ptr => local_cache
    end if
 
-   call get_lattice_points(mol%periodic, mol%lattice, mchrg_model%ncoord%cutoff, &
-      & trans, error)
+   ! The charge Hessian needs the full inverse and the Cartesian response
+   grad = present(cache) .or. (present(dqdr) .and. present(dqdL))
+
+   call get_lattice_points(mol%periodic, mol%lattice, &
+      & mchrg_model%ncoord%cutoff, trans, error)
    if (allocated(error)) return
 
-   call mchrg_model%ncoord%get_coordination_number(mol, trans, cn, dcndr, dcndL)
-   call mchrg_model%local_charge(mol, trans, qloc, dqlocdr, dqlocdL)
+   call mchrg_model%update(mol, error, ptr, trans, grad)
+   if (allocated(error)) return
 
-   call mchrg_model%solve(mol, error, cn, qloc, dcndr, dcndL, dqlocdr, dqlocdL, &
-      & qvec=qvec, dqdr=dqdr, dqdL=dqdL, response=cache)
+   if (grad) then
+      allocate(dqdr_resp(3, mol%nat, mol%nat), dqdL_resp(3, 3, mol%nat))
+      call mchrg_model%solve(mol, solver, ptr, error, &
+         & qvec=qvec, dqdr=dqdr_resp, dqdL=dqdL_resp, unit=output_unit)
+      if (allocated(error)) return
+      if (present(dqdr)) dqdr(:, :, :) = dqdr_resp
+      if (present(dqdL)) dqdL(:, :, :) = dqdL_resp
+      if (present(cache)) call move_alloc(dqdr_resp, cache%dqdr)
+   else
+      call mchrg_model%solve(mol, solver, ptr, error, qvec=qvec, unit=output_unit)
+   end if
 
 end subroutine get_charges
 
 
-!> Add sum_i weights(i) d2q_i/dR2, holding weights and lattice fixed.
-!> The cache must come from get_charges with the same structure and model.
+!> Add sum_i weights(i) d2q_i/dR2 using the response cache from get_charges
 subroutine add_charge_hessian(mchrg_model, mol, error, weights, hessian, cache)
+
+   !> Multicharge model
    class(mchrg_model_type), intent(in) :: mchrg_model
+
+   !> Molecular structure data
    type(structure_type), intent(in) :: mol
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
+   !> Atomic weights contracted with the second charge response
    real(wp), intent(in) :: weights(:)
+
+   !> Cartesian Hessian matrix
    real(wp), intent(inout) :: hessian(:, :)
-   type(cache_container), intent(inout) :: cache
+
+   !> Response cache retained by get_charges
+   type(mchrg_cache), intent(inout) :: cache
 
    call mchrg_model%add_charge_hessian(mol, error, weights, hessian, cache)
+
 end subroutine add_charge_hessian
 
 

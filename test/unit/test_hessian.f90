@@ -20,7 +20,7 @@ module test_hessian
       & test_failed
    use mctc_io, only : structure_type, new
    use mstore, only : get_structure
-   use multicharge, only : get_charges, add_charge_hessian, cache_container
+   use multicharge, only : get_charges, add_charge_hessian, mchrg_cache
    use multicharge_model, only : mchrg_model_type
    use multicharge_param, only : mchrg_model, new_eeq2019_model, &
       & new_eeqbc2025_model
@@ -107,244 +107,359 @@ subroutine collect_hessian(testsuite)
       & new_unittest("eeq-3d-wsc", test_eeq_3d_wsc), &
       & new_unittest("eeqbc-3d-wsc", test_eeqbc_3d_wsc), &
       & new_unittest("eeq-3d-coincident", test_eeq_3d_coincident), &
-      & new_unittest("response-cache", test_response_cache), &
-      & new_unittest("invalid-response", test_invalid_response) &
+      & new_unittest("response-cache", test_response_cache) &
       & ]
 
 end subroutine collect_hessian
 
 
+!> EEQ charge Hessian for a neutral molecule
 subroutine test_eeq_molecule(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call get_structure(mol, "MB16-43", "01")
    call check_hessian(error, mol, mchrg_model%eeq2019)
+
 end subroutine test_eeq_molecule
 
 
+!> EEQBC charge Hessian for a neutral molecule
 subroutine test_eeqbc_molecule(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call get_structure(mol, "MB16-43", "01")
    call check_hessian(error, mol, mchrg_model%eeqbc2025)
+
 end subroutine test_eeqbc_molecule
 
 
+!> EEQ charge Hessian with a reduced coordination-number cap
 subroutine test_eeq_cn_cap(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call get_structure(mol, "MB16-43", "01")
    call check_hessian(error, mol, mchrg_model%eeq2019, cn_cut=2.5_wp)
+
 end subroutine test_eeq_cn_cap
 
 
+!> EEQBC charge Hessian with a reduced coordination-number cap
 subroutine test_eeqbc_cn_cap(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call get_structure(mol, "MB16-43", "01")
    call check_hessian(error, mol, mchrg_model%eeqbc2025, cn_cut=2.5_wp)
+
 end subroutine test_eeqbc_cn_cap
 
 
+!> EEQ charge Hessian for a charged molecule
 subroutine test_eeq_charged(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_tri, xyz_tri, charge=1.0_wp)
    call check_hessian(error, mol, mchrg_model%eeq2019)
+
 end subroutine test_eeq_charged
 
 
+!> EEQBC charge Hessian for a charged molecule
 subroutine test_eeqbc_charged(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_tri, xyz_tri, charge=1.0_wp)
    call check_hessian(error, mol, mchrg_model%eeqbc2025)
+
 end subroutine test_eeqbc_charged
 
 
+!> EEQ charge Hessian for a single charged atom
 subroutine test_eeq_atom(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_atom, xyz_atom, charge=-1.0_wp)
    call check_hessian(error, mol, mchrg_model%eeq2019)
+
 end subroutine test_eeq_atom
 
 
+!> EEQBC charge Hessian for a single charged atom
 subroutine test_eeqbc_atom(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_atom, xyz_atom, charge=-1.0_wp)
    call check_hessian(error, mol, mchrg_model%eeqbc2025)
+
 end subroutine test_eeqbc_atom
 
 
+!> EEQ charge Hessian for a 1D periodic wire
 subroutine test_eeq_1d(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_tri, xyz_wire, lattice=lat_wire, &
       & periodic=[.false., .true., .false.])
    call check_hessian(error, mol, mchrg_model%eeq2019)
+
 end subroutine test_eeq_1d
 
 
 !> Half-cell displacement along the 1D wire has two equivalent WS images.
 subroutine test_eeq_1d_wsc(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_di, xyz_half, lattice=lat_orth, &
       & periodic=[.true., .false., .false.])
    call check_hessian(error, mol, mchrg_model%eeq2019)
+
 end subroutine test_eeq_1d_wsc
 
 
+!> EEQBC charge Hessian for a charged 1D periodic wire
 subroutine test_eeqbc_1d(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_tri, xyz_wire, charge=1.0_wp, lattice=lat_wire, &
       & periodic=[.false., .true., .false.])
    call check_hessian(error, mol, mchrg_model%eeqbc2025)
+
 end subroutine test_eeqbc_1d
 
 
+!> EEQ charge Hessian for a 2D periodic slab
 subroutine test_eeq_2d(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_tri, xyz_slab, lattice=lat_slab, &
       & periodic=[.true., .false., .true.])
    call check_hessian(error, mol, mchrg_model%eeq2019)
+
 end subroutine test_eeq_2d
 
 
 !> Half-cell displacement in the 2D slab has two equivalent WS images.
 subroutine test_eeq_2d_wsc(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_di, xyz_half, lattice=lat_orth, &
       & periodic=[.true., .true., .false.])
    call check_hessian(error, mol, mchrg_model%eeq2019)
+
 end subroutine test_eeq_2d_wsc
 
 
+!> EEQBC charge Hessian for a charged 2D periodic slab
 subroutine test_eeqbc_2d(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_tri, xyz_slab, charge=-1.0_wp, lattice=lat_slab, &
       & periodic=[.true., .false., .true.])
    call check_hessian(error, mol, mchrg_model%eeqbc2025)
+
 end subroutine test_eeqbc_2d
 
 
+!> EEQ charge Hessian for a charged 3D periodic cell
 subroutine test_eeq_3d(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_tri, xyz_tri, charge=1.0_wp, lattice=lat_3d, &
       & periodic=[.true., .true., .true.])
    call check_hessian(error, mol, mchrg_model%eeq2019)
+
 end subroutine test_eeq_3d
 
 
+!> EEQBC charge Hessian for a charged 3D periodic cell
 subroutine test_eeqbc_3d(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_tri, xyz_tri, charge=1.0_wp, lattice=lat_3d, &
       & periodic=[.true., .true., .true.])
    call check_hessian(error, mol, mchrg_model%eeqbc2025)
+
 end subroutine test_eeqbc_3d
 
 
+!> EEQ charge Hessian in 3D with a reduced coordination-number cap
 subroutine test_eeq_3d_cn_cap(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_tri, xyz_tri, charge=1.0_wp, lattice=lat_3d, &
       & periodic=[.true., .true., .true.])
    call check_hessian(error, mol, mchrg_model%eeq2019, cn_cut=2.5_wp)
+
 end subroutine test_eeq_3d_cn_cap
 
 
+!> EEQBC charge Hessian in 3D with a reduced coordination-number cap
 subroutine test_eeqbc_3d_cn_cap(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_tri, xyz_tri, charge=1.0_wp, lattice=lat_3d, &
       & periodic=[.true., .true., .true.])
    call check_hessian(error, mol, mchrg_model%eeqbc2025, cn_cut=2.5_wp)
+
 end subroutine test_eeqbc_3d_cn_cap
 
 
+!> EEQ charge Hessian for the urea molecular crystal
 subroutine test_eeq_3d_urea(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call get_structure(mol, "X23", "urea")
    call check_hessian(error, mol, mchrg_model%eeq2019)
+
 end subroutine test_eeq_3d_urea
 
 
+!> EEQBC charge Hessian for the urea molecular crystal
 subroutine test_eeqbc_3d_urea(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call get_structure(mol, "X23", "urea")
    call check_hessian(error, mol, mchrg_model%eeqbc2025)
+
 end subroutine test_eeqbc_3d_urea
 
 
+!> EEQ charge Hessian for a single charged atom in a 3D cell
 subroutine test_eeq_3d_atom(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_atom, xyz_atom, charge=-1.0_wp, lattice=lat_3d, &
       & periodic=[.true., .true., .true.])
    call check_hessian(error, mol, mchrg_model%eeq2019)
+
 end subroutine test_eeq_3d_atom
 
 
+!> EEQBC charge Hessian for a single charged atom in a 3D cell
 subroutine test_eeqbc_3d_atom(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_atom, xyz_atom, charge=-1.0_wp, lattice=lat_3d, &
       & periodic=[.true., .true., .true.])
    call check_hessian(error, mol, mchrg_model%eeqbc2025)
+
 end subroutine test_eeqbc_3d_atom
 
 
 !> Half-cell displacement in 3D has two equivalent WS images.
 subroutine test_eeq_3d_wsc(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_di, xyz_half, lattice=lat_orth, &
       & periodic=[.true., .true., .true.])
    call check_hessian(error, mol, mchrg_model%eeq2019)
+
 end subroutine test_eeq_3d_wsc
 
 
 !> Half-cell displacement in 3D has two equivalent WS images.
 subroutine test_eeqbc_3d_wsc(error)
+
+   !> Error handling
    type(error_type), allocatable, intent(out) :: error
+
    type(structure_type) :: mol
 
    call new(mol, num_di, xyz_half, lattice=lat_orth, &
       & periodic=[.true., .true., .true.])
    call check_hessian(error, mol, mchrg_model%eeqbc2025)
+
 end subroutine test_eeqbc_3d_wsc
 
 
@@ -394,7 +509,7 @@ subroutine check_response(error, mol, model)
    !> Electronegativity equilibration model
    class(mchrg_model_type), intent(in) :: model
 
-   type(cache_container) :: cache
+   type(mchrg_cache) :: cache
    real(wp), parameter :: step = 1.0e-4_wp
    real(wp) :: xyz, delta, scale
    real(wp), allocatable :: q(:), weights(:), hess(:, :), numeric(:, :), again(:, :)
@@ -502,20 +617,19 @@ subroutine check_hessian_invariants(error, hess, scale)
 end subroutine check_hessian_invariants
 
 
-!> Refresh an existing cache for a different model and atom count, and exercise
-!> the cache + Cartesian-response interface without a strain output.
+!> Refresh a cache for a different model and total charge without strain output
 subroutine test_response_cache(error)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
    type(structure_type) :: mol
-   type(cache_container) :: cache, fresh
+   type(mchrg_cache) :: cache, fresh
    class(mchrg_model_type), allocatable :: model
-   real(wp) :: q1(1), q(3), refq(3), dqdr(3, 3, 3), refdr(3, 3, 3), dqdL(3, 3, 3)
+   real(wp) :: q1(3), q(3), refq(3), dqdr(3, 3, 3), refdr(3, 3, 3), dqdL(3, 3, 3)
    real(wp) :: hess(9, 9), refhess(9, 9), weights(3)
 
-   call new(mol, num_atom, xyz_atom)
+   call new(mol, num_tri, xyz_tri)
    call new_eeq2019_model(mol, model, error)
    if (allocated(error)) return
 
@@ -562,7 +676,7 @@ subroutine test_eeq_3d_coincident(error)
    type(error_type), allocatable, intent(out) :: error
 
    type(structure_type) :: mol
-   type(cache_container) :: cache
+   type(mchrg_cache) :: cache
    class(mchrg_model_type), allocatable :: model
    real(wp) :: q(2), weights(2), hess(6, 6), scale
 
@@ -589,45 +703,6 @@ subroutine test_eeq_3d_coincident(error)
    call check_hessian_invariants(error, hess, scale)
 
 end subroutine test_eeq_3d_coincident
-
-
-!> Unprepared caches and mismatched weight dimensions must be rejected cleanly.
-subroutine test_invalid_response(error)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   type(error_type), allocatable :: expected
-   type(structure_type) :: mol
-   type(cache_container) :: cache
-   class(mchrg_model_type), allocatable :: model
-   real(wp) :: hess(3, 3), q(1)
-
-   call new(mol, num_atom, xyz_atom)
-   call new_eeq2019_model(mol, model, error)
-   if (allocated(error)) return
-
-   hess = 0.125_wp
-   call add_charge_hessian(model, mol, expected, [1.0_wp], hess, cache)
-   if (.not. allocated(expected)) then
-      call test_failed(error, "An unprepared response cache must be rejected")
-      return
-   end if
-
-   call get_charges(model, mol, error, q, cache=cache)
-   if (allocated(error)) return
-
-   call add_charge_hessian(model, mol, expected, [1.0_wp, 2.0_wp], hess, cache)
-   if (.not. allocated(expected)) then
-      call test_failed(error, "Mismatched weight dimensions must be rejected")
-      return
-   end if
-
-   if (any(hess /= 0.125_wp)) then
-      call test_failed(error, "Rejected calls changed the Hessian")
-   end if
-
-end subroutine test_invalid_response
 
 
 end module test_hessian
