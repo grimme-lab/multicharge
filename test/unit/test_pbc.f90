@@ -82,17 +82,17 @@ subroutine collect_pbc(testsuite)
       & new_unittest("eeq-energy-formamide", test_eeq_e_formamide), &
       & new_unittest("eeq-dbdr-co2", test_eeq_dbdr_co2), &
       & new_unittest("eeq-dbdL-co2", test_eeq_dbdL_co2), &
-      & new_unittest("eeq-dadr-ice", test_eeq_dadr_ice), &
-      & new_unittest("eeq-dadL-ice", test_eeq_dadL_ice), &
+      & new_unittest("eeq-dadr-co2", test_eeq_dadr_co2), &
+      & new_unittest("eeq-dadL-co2", test_eeq_dadL_co2), &
       & new_unittest("eeq-gradient-co2", test_eeq_g_co2), &
       & new_unittest("eeq-sigma-ice", test_eeq_s_ice), &
       & new_unittest("eeq-dqdr-urea", test_eeq_dqdr_urea), &
       & new_unittest("eeq-dqdL-oxacb", test_eeq_dqdL_oxacb), &
       & new_unittest("eeqbc-dbdr-co2", test_eeqbc_dbdr_co2), &
       & new_unittest("eeqbc-dbdL-co2", test_eeqbc_dbdL_co2), &
-      & new_unittest("eeqbc-dadr-ice", test_eeqbc_dadr_ice), &
+      & new_unittest("eeqbc-dadr-co2", test_eeqbc_dadr_co2), &
       & new_unittest("eeqbc-response-znoh", test_eeqbc_response_znoh), &
-      & new_unittest("eeqbc-dadL-ice", test_eeqbc_dadL_ice), &
+      & new_unittest("eeqbc-dadL-co2", test_eeqbc_dadL_co2), &
       & new_unittest("eeqbc-gradient-co2", test_eeqbc_g_co2), &
       & new_unittest("eeqbc-sigma-ice", test_eeqbc_s_ice), &
       & new_unittest("eeqbc-dqdr-urea", test_eeqbc_dqdr_urea), &
@@ -1060,7 +1060,7 @@ subroutine test_eeq_dbdL_co2(error)
 
 end subroutine test_eeq_dbdL_co2
 
-subroutine test_eeq_dadr_ice(error)
+subroutine test_eeq_dadr_co2(error)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
@@ -1068,14 +1068,14 @@ subroutine test_eeq_dadr_ice(error)
    type(structure_type) :: mol
    class(mchrg_model_type), allocatable :: model
 
-   call get_structure(mol, "ICE10", "vi")
+   call get_structure(mol, "X23", "CO2")
    call new_eeq2019_model(mol, model, error)
    if (allocated(error)) return
    call test_dadr(error, mol, model)
 
-end subroutine test_eeq_dadr_ice
+end subroutine test_eeq_dadr_co2
 
-subroutine test_eeq_dadL_ice(error)
+subroutine test_eeq_dadL_co2(error)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
@@ -1083,12 +1083,12 @@ subroutine test_eeq_dadL_ice(error)
    type(structure_type) :: mol
    class(mchrg_model_type), allocatable :: model
 
-   call get_structure(mol, "ICE10", "vi")
+   call get_structure(mol, "X23", "CO2")
    call new_eeq2019_model(mol, model, error)
    if (allocated(error)) return
    call test_dadL(error, mol, model)
 
-end subroutine test_eeq_dadL_ice
+end subroutine test_eeq_dadL_co2
 
 subroutine test_eeq_g_co2(error)
 
@@ -1181,7 +1181,7 @@ subroutine test_eeqbc_dbdL_co2(error)
 
 end subroutine test_eeqbc_dbdL_co2
 
-subroutine test_eeqbc_dadr_ice(error)
+subroutine test_eeqbc_dadr_co2(error)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
@@ -1189,12 +1189,12 @@ subroutine test_eeqbc_dadr_ice(error)
    type(structure_type) :: mol
    class(mchrg_model_type), allocatable :: model
 
-   call get_structure(mol, "ICE10", "vi")
+   call get_structure(mol, "X23", "CO2")
    call new_eeqbc2025_model(mol, model, error)
    if (allocated(error)) return
    call test_dadr(error, mol, model)
 
-end subroutine test_eeqbc_dadr_ice
+end subroutine test_eeqbc_dadr_co2
 
 
 !> Compact skew cell probes nonlocal widths and their periodic self images
@@ -1221,7 +1221,7 @@ subroutine test_eeqbc_response_znoh(error)
 
 end subroutine test_eeqbc_response_znoh
 
-subroutine test_eeqbc_dadL_ice(error)
+subroutine test_eeqbc_dadL_co2(error)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
@@ -1229,12 +1229,12 @@ subroutine test_eeqbc_dadL_ice(error)
    type(structure_type) :: mol
    class(mchrg_model_type), allocatable :: model
 
-   call get_structure(mol, "ICE10", "vi")
+   call get_structure(mol, "X23", "CO2")
    call new_eeqbc2025_model(mol, model, error)
    if (allocated(error)) return
    call test_dadL(error, mol, model)
 
-end subroutine test_eeqbc_dadL_ice
+end subroutine test_eeqbc_dadL_co2
 
 subroutine test_eeqbc_g_co2(error)
 
