@@ -19,14 +19,14 @@
 !> Ewald splitting parameter and tolerance-based direct/reciprocal translations
 !> for 1D, 2D, and 3D periodic boundary conditions
 module multicharge_ewald_cutoff
-   use mctc_cutoff, only : get_inverse_metric, get_lattice_points, &
-      & get_periodic_axes, reduce_basis
+   use mctc_cutoff, only : get_inverse_metric, get_periodic_axes
    use mctc_env, only : error_type, fatal_error, wp
    use mctc_io_constants, only : pi
    use mctc_io_math, only : crossprod, matdet_3x3
    use multicharge_ewald_pbc1d, only : get_rec_term_1d
    use multicharge_ewald_pbc2d, only : get_rec_term_2d
    use multicharge_ewald_pbc3d, only : get_rec_term_3d
+   use multicharge_lattice, only : get_cutoff_trans
    implicit none
    private
 
@@ -233,9 +233,8 @@ pure subroutine get_ewald_trans(periodic, lattice, alpha, gam, rmax, dtrans, &
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   integer :: ndim, rep(3), nrec, itr, ix, iy, iz, jy, jz
-   real(wp) :: covolume, axis_vec(3), red_lat(3, 3), lat_chk(3, 3), ginv(3, 3)
-   real(wp) :: rec_lat(3, 3), rcut, gcut, vec(3), extent(3)
+   integer :: ndim, itr
+   real(wp) :: covolume, axis_vec(3), lat(3, 3), ginv(3, 3), rec_lat(3, 3), rcut, gcut
    real(wp), allocatable :: tmp(:, :)
 
    if (.not. (alpha > 0.0_wp .and. gam > 0.0_wp .and. rmax >= 0.0_wp)) then
@@ -246,14 +245,10 @@ pure subroutine get_ewald_trans(periodic, lattice, alpha, gam, rmax, dtrans, &
    call get_ewald_geometry(periodic, lattice, ndim, covolume, axis_vec, error)
    if (allocated(error)) return
 
-   call get_inverse_metric(periodic, lattice(:3, :3), red_lat, ginv, error)
+   ! Reciprocal basis of the periodic subspace, zero for nonperiodic directions
+   call get_inverse_metric(periodic, lattice(:3, :3), lat, ginv, error)
    if (allocated(error)) return
-
-   call reduce_basis(red_lat)
-   call get_inverse_metric(periodic, red_lat, lat_chk, ginv, error)
-   if (allocated(error)) return
-
-   rec_lat(:, :) = twopi * matmul(red_lat, ginv)
+   rec_lat(:, :) = twopi * matmul(lat, ginv)
 
    ! The real-space kernel decays with the smaller of alpha and gam
    rcut = get_dir_cutoff(min(alpha, gam), term_tol)
@@ -262,59 +257,38 @@ pure subroutine get_ewald_trans(periodic, lattice, alpha, gam, rmax, dtrans, &
    gcut = get_rec_cutoff(ndim, alpha, covolume, 0.5_wp * term_tol)
 
    ! Pair vectors shift the real-space sum within the periodic subspace by at most rmax
-   call get_lattice_points(periodic, red_lat, rcut + rmax, tmp, error)
+   call get_cutoff_trans(periodic, lattice, rcut + rmax, dtrans, error)
    if (allocated(error)) return
 
-   dtrans = tmp(:, pack([(itr, itr = 1, size(tmp, 2))], &
-      & norm2(tmp, dim=1) <= rcut + rmax))
-   deallocate(tmp)
+   call get_cutoff_trans(periodic, rec_lat, gcut, tmp, error)
+   if (allocated(error)) return
 
-   ! Reciprocal vectors within the cutoff sphere, one of each +G/-G pair.
-   ! Inactive columns of red_lat are zero, giving extent = 0 and rep = 0.
-   extent(:) = gcut * norm2(red_lat, dim=1) / twopi
-   if (too_many_points(extent)) then
-      call fatal_error(error, "Too many reciprocal-space vectors for the Ewald sum, "//&
-         & "lattice is likely degenerate")
-      return
-   end if
-   rep(:) = floor(extent)
-   allocate(tmp(3, (product(2 * rep + 1) - 1) / 2))
-   nrec = 0
-   do ix = 0, rep(1)
-      do iy = 0, rep(2)
-         do iz = 0, rep(3)
-            if (ix == 0 .and. iy == 0 .and. iz == 0) cycle
-            do jy = 1, merge(-1, 1, ix > 0 .and. iy > 0), -2
-               do jz = 1, merge(-1, 1, (ix > 0 .or. iy > 0) .and. iz > 0), -2
-                  vec(:) = rec_lat(:, 1) * real(ix, wp) &
-                     & + rec_lat(:, 2) * real(iy * jy, wp) &
-                     & + rec_lat(:, 3) * real(iz * jz, wp)
-                  if (norm2(vec) > gcut) cycle
-                  nrec = nrec + 1
-                  tmp(:, nrec) = vec
-               end do
-            end do
-         end do
-      end do
-   end do
-   rtrans = tmp(:, :nrec)
+   ! Lattice points come in exactly negated +G/-G pairs; keep the one whose first
+   ! nonzero component is positive, which also drops the origin
+   rtrans = tmp(:, pack([(itr, itr = 1, size(tmp, 2))], &
+      & [(upper_half(tmp(:, itr)), itr = 1, size(tmp, 2))]))
 
 end subroutine get_ewald_trans
 
 
-!> Check whether a lattice box of the given extents exceeds the integer range
-pure function too_many_points(extent) result(too_many)
+!> Whether the first nonzero component of a vector is positive
+pure function upper_half(vec) result(upper)
 
-   !> Number of repetitions along each lattice direction
-   real(wp), intent(in) :: extent(3)
+   !> Cartesian vector
+   real(wp), intent(in) :: vec(3)
 
-   !> Box with (2*extent + 1) points per direction cannot be indexed
-   logical :: too_many
+   !> Vector lies in the upper half space
+   logical :: upper
 
-   ! Truncate in real arithmetic, floor would overflow for the extents rejected here
-   too_many = product(2.0_wp * aint(extent) + 1.0_wp) > real(huge(1), wp)
+   if (vec(1) /= 0.0_wp) then
+      upper = vec(1) > 0.0_wp
+   else if (vec(2) /= 0.0_wp) then
+      upper = vec(2) > 0.0_wp
+   else
+      upper = vec(3) > 0.0_wp
+   end if
 
-end function too_many_points
+end function upper_half
 
 
 !> Find the cutoff for an Ewald term
