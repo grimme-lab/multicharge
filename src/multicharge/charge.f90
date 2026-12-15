@@ -31,7 +31,8 @@ module multicharge_charge
    implicit none
    private
 
-   public :: get_charges, get_eeq_charges, get_eeqbc_charges, add_charge_hessian
+   public :: get_charges, get_eeq_charges, get_eeqbc_charges, &
+      & add_charge_gradient, add_charge_hessian
 
 
 contains
@@ -63,7 +64,7 @@ subroutine get_charges(mchrg_model, mol, error, qvec, dqdr, dqdL, cache)
 
    type(mchrg_cache), target :: local_cache
    type(mchrg_cache), pointer :: ptr
-   logical :: grad
+   logical :: qcp
    real(wp), allocatable :: trans(:, :)
    real(wp), allocatable :: dqdr_resp(:, :, :), dqdL_resp(:, :, :)
    type(direct_solver) :: solver
@@ -79,28 +80,64 @@ subroutine get_charges(mchrg_model, mol, error, qvec, dqdr, dqdL, cache)
    end if
 
    ! The charge Hessian needs the full inverse and the Cartesian response
-   grad = present(cache) .or. (present(dqdr) .and. present(dqdL))
+   qcp = present(cache) .or. present(dqdr) .or. present(dqdL)
 
    call get_lattice_points(mol%periodic, mol%lattice, &
       & mchrg_model%ncoord%cutoff, trans, error)
    if (allocated(error)) return
 
-   call mchrg_model%update(mol, error, ptr, trans, grad)
+   call mchrg_model%update(mol, error, ptr, trans, qcp=qcp)
    if (allocated(error)) return
 
-   if (grad) then
+   call mchrg_model%solve(mol, solver, ptr, error, qvec=qvec, unit=output_unit)
+   if (allocated(error)) return
+
+   if (qcp) then
       allocate(dqdr_resp(3, mol%nat, mol%nat), dqdL_resp(3, 3, mol%nat))
-      call mchrg_model%solve(mol, solver, ptr, error, &
-         & qvec=qvec, dqdr=dqdr_resp, dqdL=dqdL_resp, unit=output_unit)
+      call mchrg_model%get_charge_derivs(mol, solver, ptr, error, &
+         & dqdr_resp, dqdL_resp)
       if (allocated(error)) return
       if (present(dqdr)) dqdr(:, :, :) = dqdr_resp
       if (present(dqdL)) dqdL(:, :, :) = dqdL_resp
       if (present(cache)) call move_alloc(dqdr_resp, cache%dqdr)
-   else
-      call mchrg_model%solve(mol, solver, ptr, error, qvec=qvec, unit=output_unit)
    end if
 
 end subroutine get_charges
+
+
+!> Add sum_i weights(i) dq_i/dR and dq_i/dL using the response cache from get_charges
+subroutine add_charge_gradient(mchrg_model, mol, error, weights, gradient, &
+   & sigma, cache)
+
+   !> Multicharge model
+   class(mchrg_model_type), intent(in) :: mchrg_model
+
+   !> Molecular structure data
+   type(structure_type), intent(in) :: mol
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   !> Atomic weights contracted with the first charge response
+   real(wp), intent(in) :: weights(:)
+
+   !> Cartesian gradient, the weighted first response is added to it
+   real(wp), intent(inout) :: gradient(:, :)
+
+   !> Strain derivative, the weighted first response is added to it
+   real(wp), intent(inout) :: sigma(:, :)
+
+   !> Response cache retained by get_charges
+   type(mchrg_cache), intent(inout) :: cache
+
+   type(direct_solver) :: solver
+
+   call new_direct_solver(solver, direct_input())
+
+   call mchrg_model%get_external_gradient(mol, solver, cache, error, &
+      & weights, gradient, sigma)
+
+end subroutine add_charge_gradient
 
 
 !> Add sum_i weights(i) d2q_i/dR2 using the response cache from get_charges

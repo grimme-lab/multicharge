@@ -23,7 +23,7 @@ module multicharge_model_cache
    implicit none
    private
 
-   public :: mchrg_cache
+   public :: mchrg_cache, wipe_cache
 
 
    !> Cache for the charge model
@@ -31,6 +31,9 @@ module multicharge_model_cache
 
       !> Coordination number array
       real(wp), allocatable :: cn(:)
+
+      !> Lattice translations used for the coordination number
+      real(wp), allocatable :: cntrans(:, :)
 
       !> Geometry and lattice translations for periodic Ewald summation (EEQ)
       type(ewald_data) :: ewald
@@ -56,6 +59,9 @@ module multicharge_model_cache
       !> Solution of the ES equation
       real(wp), allocatable :: vrhs(:)
 
+      !> Response to a uniform unit potential of the unconstrained system, A*uvec = 1
+      real(wp), allocatable :: uvec(:)
+
       !> Coordination number gradient w.r.t the positions
       real(wp), allocatable :: dcndr(:, :, :)
 
@@ -77,9 +83,38 @@ module multicharge_model_cache
       !> Charge derivatives w.r.t positions retained for the charge Hessian
       real(wp), allocatable :: dqdr(:, :, :)
 
-      !> Logical flag for gradient calculation
-      logical :: grad = .false.
-
    end type mchrg_cache
+
+
+contains
+
+
+!> Deallocate all components of the cache
+subroutine wipe_cache(cache)
+
+   !> Cache for the charge model
+   type(mchrg_cache), intent(inout) :: cache
+
+   if (allocated(cache%cn)) deallocate(cache%cn)
+   if (allocated(cache%cntrans)) deallocate(cache%cntrans)
+   cache%ewald = ewald_data()
+   if (allocated(cache%dtrans)) deallocate(cache%dtrans)
+   if (allocated(cache%qloc)) deallocate(cache%qloc)
+   if (allocated(cache%cmat)) deallocate(cache%cmat)
+   if (allocated(cache%xtmp)) deallocate(cache%xtmp)
+   if (allocated(cache%amat)) deallocate(cache%amat)
+   if (allocated(cache%ainv)) deallocate(cache%ainv)
+   if (allocated(cache%vrhs)) deallocate(cache%vrhs)
+   if (allocated(cache%uvec)) deallocate(cache%uvec)
+   if (allocated(cache%dcndr)) deallocate(cache%dcndr)
+   if (allocated(cache%dcndL)) deallocate(cache%dcndL)
+   if (allocated(cache%dqlocdr)) deallocate(cache%dqlocdr)
+   if (allocated(cache%dqlocdL)) deallocate(cache%dqlocdL)
+   if (allocated(cache%dcdr)) deallocate(cache%dcdr)
+   if (allocated(cache%dcdL)) deallocate(cache%dcdL)
+   if (allocated(cache%dqdr)) deallocate(cache%dqdr)
+
+end subroutine wipe_cache
+
 
 end module multicharge_model_cache

@@ -698,11 +698,13 @@ subroutine eval_equiv_cell(model, mol, weights, energy, grad, sigma, qvec, &
    energy = 0.0_wp
    grad = 0.0_wp
    sigma = 0.0_wp
-   call model%update(mol, error, cache, trans, grad=.true.)
+   call model%update(mol, error, cache, trans, qcp=.true.)
    if (allocated(error)) return
-   call model%solve(mol, solver, cache, error, &
-      & energy=energy, gradient=grad, sigma=sigma, qvec=qvec, &
-      & dqdr=dqdr, dqdL=dqdL)
+   call model%solve(mol, solver, cache, error, energy=energy, qvec=qvec)
+   if (allocated(error)) return
+   call model%get_electrostatic_gradient(mol, cache, error, grad, sigma)
+   if (allocated(error)) return
+   call model%get_charge_derivs(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
    if (allocated(error)) return
    ! The charge Hessian needs the Cartesian response in the cache
    cache%dqdr = dqdr
@@ -740,7 +742,7 @@ subroutine prepare_ewald_cache(mol, model, cache, qvec, error)
       & trans, error)
    if (allocated(error)) return
 
-   call model%update(mol, error, cache, trans, grad=.true.)
+   call model%update(mol, error, cache, trans, qcp=.true.)
    if (allocated(error)) return
 
    ! The model Hessian reads the trial charges from the solution vector
