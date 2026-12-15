@@ -22,6 +22,7 @@
 !> *J. Chem. Phys.*, **2025**, 162, 214109.
 !> DOI: [10.1063/5.0268978](https://dx.doi.org/10.1063/5.0268978)
 module multicharge_model_eeqbc
+   use mctc_cutoff, only: get_lattice_points
    use mctc_env, only: error_type, wp
    use mctc_io, only: structure_type
    use mctc_io_constants, only: pi
@@ -528,7 +529,7 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    real(wp) :: udiff, piq, pjq, cross, term, ti, tj, li, lj, ri, rj, cij
    real(wp), allocatable :: width(:), dw(:), v(:), hard(:), dh(:), ddh(:)
    real(wp), allocatable :: dEdcn(:), dEdqloc(:), second(:, :)
-   real(wp), allocatable :: mixed(:, :, :), mixed_loc(:, :, :)
+   real(wp), allocatable :: mixed(:, :, :), mixed_loc(:, :, :), trans(:, :)
 
    nat = mol%nat
    periodic = any(mol%periodic)
@@ -621,10 +622,14 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
       end do
    end do
 
-   call self%ncoord%add_coordination_number_hessian(mol, cache%dtrans, dEdcn, &
+   ! The coordination numbers use their own cutoff, not the capacitance cutoff
+   call get_lattice_points(mol%periodic, mol%lattice, self%ncoord%cutoff, trans, &
+      & error)
+   if (allocated(error)) return
+
+   call self%ncoord%add_coordination_number_hessian(mol, trans, dEdcn, hessian)
+   call self%ncoord_en%add_coordination_number_hessian(mol, trans, dEdqloc, &
       & hessian)
-   call self%ncoord_en%add_coordination_number_hessian(mol, cache%dtrans, &
-      & dEdqloc, hessian)
    call add_chain_hessian(cache%dcndr, mixed, hessian, second)
    call add_chain_hessian(cache%dqlocdr, mixed_loc, hessian)
 
