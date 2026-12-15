@@ -568,7 +568,6 @@ subroutine test_dadr(error, mol, model)
    integer, parameter :: verbosity = 0
 
    integer :: iat, ic, jat, kat, ndim
-   real(wp) :: thr2_local
    real(wp), parameter :: cutoff = 25.0_wp
    real(wp), parameter :: step = 1.0e-6_wp
    real(wp), allocatable :: trans(:, :)
@@ -588,14 +587,6 @@ subroutine test_dadr(error, mol, model)
    allocate (amatr1(ndim, ndim), amatl1(ndim, ndim), amatr2(ndim, ndim), &
       & amatl2(ndim, ndim), numtrace(3, mol%nat), numgrad(3, mol%nat, ndim), &
       & qvec(mol%nat))
-
-   ! Set tolerance higher if testing eeqbc model
-   select type(model)
-   type is(eeqbc_model)
-      thr2_local = 3.0_wp * thr2
-   class default
-      thr2_local = thr2
-   end select
 
    call get_lattice_points(mol%periodic, mol%lattice, cutoff, trans, error)
    if (allocated(error)) return
@@ -667,7 +658,7 @@ subroutine test_dadr(error, mol, model)
    allocate(dadr(3, mol%nat, ndim), dadL(3, 3, ndim))
    call model%get_coulomb_derivs(mol, cache, qvec, dadr, dadL)
 
-   if (any(abs(dadr(:, :, :) - numgrad(:, :, :)) > thr2_local)) then
+   if (any(abs(dadr(:, :, :) - numgrad(:, :, :)) > thr2)) then
       call test_failed(error, "Derivative of the A matrix does not match")
       print"(a)", "dadr:"
       print"(3es21.12)", dadr
