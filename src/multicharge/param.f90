@@ -14,10 +14,10 @@
 ! limitations under the License.
 
 module multicharge_param
+   use mctc_data, only: get_covalent_rad, get_pauling_en, get_vdw_rad
    use mctc_env, only: error_type, wp
    use mctc_io, only: structure_type
    use mctc_io_convert, only: autoaa
-   use mctc_data, only: get_covalent_rad, get_pauling_en, get_vdw_rad
    use multicharge_model, only: mchrg_model_type, &
       & new_eeq_model, eeq_model, new_eeqbc_model, eeqbc_model
    use multicharge_param_eeq2019, only: get_eeq_chi, get_eeq_eta, &
@@ -68,6 +68,8 @@ subroutine new_eeq2019_model(mol, model, error)
    call new_eeq_model(eeq, mol=mol, error=error, chi=chi, &
       & rad=rad, eta=eta, kcnchi=kcnchi, cutoff=cutoff, &
       & cn_exp=cn_exp, rcov=rcov, cn_max=cn_max)
+   if (allocated(error)) return
+
    call move_alloc(eeq, model)
 
 end subroutine new_eeq2019_model
@@ -85,6 +87,8 @@ subroutine new_eeqbc2025_model(mol, model, error)
    real(wp), parameter :: cutoff = 25.0_wp
    real(wp), parameter :: cn_exp = 2.0_wp
    real(wp), parameter :: norm_exp = 0.75_wp
+
+   integer :: isp, jsp, izp, jzp
 
    real(wp), allocatable :: chi(:), eta(:), rad(:), kcnchi(:), &
       & kqchi(:), kqeta(:), cap(:), rcov(:), avg_cn(:), en(:), &
@@ -111,8 +115,16 @@ subroutine new_eeqbc2025_model(mol, model, error)
    en = merge(1.20_wp, en, mol%num == 93 .or. mol%num == 94 &
       &.or. mol%num == 97 .or. mol%num == 103)
    en = en / 3.98_wp
-   rvdw = get_vdw_rad(spread(mol%num(mol%id), 2, mol%nat), &
-      & spread(mol%num(mol%id), 1, mol%nat)) * autoaa
+
+   allocate(rvdw(mol%nid, mol%nid))
+   do isp = 1, mol%nid
+      izp = mol%num(isp)
+      do jsp = 1, mol%nid
+         jzp = mol%num(jsp)
+         rvdw(jsp, isp) = get_vdw_rad(jzp, izp) * autoaa
+         rvdw(isp, jsp) = rvdw(jsp, isp)
+      end do
+   end do
 
    allocate(eeqbc)
    call new_eeqbc_model(eeqbc, mol=mol, error=error, chi=chi, &
@@ -120,6 +132,8 @@ subroutine new_eeqbc2025_model(mol, model, error)
       & kcnrad=kcnrad, cap=cap, avg_cn=avg_cn, rvdw=rvdw, kbc=kbc, &
       & cutoff=cutoff, cn_exp=cn_exp, rcov=rcov, en=en, &
       & norm_exp=norm_exp)
+   if (allocated(error)) return
+
    call move_alloc(eeqbc, model)
 
 end subroutine new_eeqbc2025_model

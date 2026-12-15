@@ -13,8 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+subdir('ewald')
 subdir('model')
 subdir('param')
+subdir('solver')
 
 srcs += files(
   'blas.F90',
@@ -24,7 +26,6 @@ srcs += files(
   'model.f90',
   'output.f90',
   'param.f90',
+  'solver.f90',
   'version.f90',
-  'wignerseitz.f90',
-  'cache.f90',
 )

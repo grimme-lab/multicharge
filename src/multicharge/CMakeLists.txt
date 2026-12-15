@@ -13,8 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+add_subdirectory("ewald")
 add_subdirectory("model")
 add_subdirectory("param")
+add_subdirectory("solver")
 
 set(dir "${CMAKE_CURRENT_SOURCE_DIR}")
 
@@ -27,9 +29,8 @@ list(
   "${dir}/model.f90"
   "${dir}/output.f90"
   "${dir}/param.f90"
+  "${dir}/solver.f90"
   "${dir}/version.f90"
-  "${dir}/wignerseitz.f90"
-  "${dir}/cache.f90"
 )
 
 set(srcs "${srcs}" PARENT_SCOPE)

@@ -16,9 +16,11 @@
 # Unit testing
 set(
   tests
+  "ewald"
+  "hessian"
   "model"
   "pbc"
-  "wignerseitz"
+  "solver"
 )
 set(
   test-srcs
