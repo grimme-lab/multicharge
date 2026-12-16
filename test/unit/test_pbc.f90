@@ -22,8 +22,8 @@ module test_pbc
    use mctc_io_convert, only: aatoau
    use mctc_io_structure, only: structure_type, new
    use mstore, only: get_structure
-   use multicharge_blas, only: gemv
    use multicharge, only: get_charges, add_charge_gradient, add_charge_hessian
+   use multicharge_blas, only: gemv
    use multicharge_model_cache, only : mchrg_cache
    use multicharge_model_eeqbc, only: eeqbc_model
    use multicharge_model_type, only : mchrg_model_type
