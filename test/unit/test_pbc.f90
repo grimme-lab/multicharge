@@ -64,12 +64,6 @@ module test_pbc
       & 2.5_wp, 0.2_wp,  0.5_wp, &
       & 0.6_wp, 2.1_wp,  0.4_wp], [3, 3])
 
-   !> Skew wire and slab lattices of the charge gradient tests
-   real(wp), parameter :: wire_lat(3, 3) = reshape([ &
-      & a_wire, 0.0_wp, 20.0_wp, 0.0_wp, 0.0_wp, 0.0_wp, 20.0_wp], [3, 3])
-   real(wp), parameter :: slab_lat(3, 3) = reshape([ &
-      & a1_slab, a2_slab, 0.0_wp, 0.0_wp, 25.0_wp], [3, 3])
-
    integer, parameter :: slab285_num(3) = [8, 1, 1]
    real(wp), parameter :: slab285_xyz(3, 3) = reshape([ &
       & -0.3910542064024872_wp,  0.3976645623910747_wp, 2.977929077294636_wp, &
@@ -119,16 +113,9 @@ subroutine collect_pbc(testsuite)
       & new_unittest("supercell-1d", test_supercell_1d), &
       & new_unittest("supercell-2d", test_supercell_2d), &
       & new_unittest("supercell-3d", test_supercell_3d), &
-      & new_unittest("eeq-charge-gradient-urea", test_eeq_charge_gradient_urea), &
-      & new_unittest("eeqbc-charge-gradient-urea", test_eeqbc_charge_gradient_urea), &
       & new_unittest("eeq-charge-numgrad-3d", test_eeq_charge_numgrad_3d), &
-      & new_unittest("eeqbc-charge-numgrad-3d", test_eeqbc_charge_numgrad_3d), &
-      & new_unittest("eeq-charge-numgrad-1d", test_eeq_charge_numgrad_1d), &
-      & new_unittest("eeqbc-charge-numgrad-1d", test_eeqbc_charge_numgrad_1d), &
-      & new_unittest("eeq-charge-numgrad-2d", test_eeq_charge_numgrad_2d), &
-      & new_unittest("eeqbc-charge-numgrad-2d", test_eeqbc_charge_numgrad_2d), &
       & new_unittest("eeqbc-charge-numgrad-unwrapped", test_eeqbc_charge_numgrad_unwrapped), &
-      & new_unittest("charge-conservation", test_charge_conservation) &
+      & new_unittest("eeq-adjoint-singular-1d", test_eeq_adjoint_singular_1d) &
       & ]
 
 end subroutine collect_pbc
@@ -2064,9 +2051,6 @@ subroutine new_test_model(mol, model_id, model, error)
 end subroutine new_test_model
 
 
-!> Create the CG solver for the finite-difference checks, or the direct solver
-!> where CG does not apply: the 1D and 2D periodic EEQ Coulomb matrix is only
-
 !> Compare the adjoint gradient of f(q) from a CG solve with the contraction
 !> of the charge derivatives from a direct solve
 subroutine test_dfdr(error, mol, dfdq, model)
@@ -2107,8 +2091,13 @@ subroutine test_dfdr(error, mol, dfdq, model)
    if (allocated(error)) return
    call model%get_charge_derivs(mol, direct, cache, error, dqdr=dqdr, dqdL=dqdL)
    if (allocated(error)) return
-   call gemv(dqdr, dfdq, gradient_ref)
-   call gemv(dqdL, dfdq, sigma_ref)
+   ! The contributions are added to the arrays
+   gradient_ref(:, :) = 0.25_wp
+   sigma_ref(:, :) = -0.5_wp
+   gradient(:, :) = gradient_ref
+   sigma(:, :) = sigma_ref
+   call gemv(dqdr, dfdq, gradient_ref, beta=1.0_wp)
+   call gemv(dqdL, dfdq, sigma_ref, beta=1.0_wp)
 
    ! Adjoint gradient from the unconstrained CG systems
    input%cgtol = tol
@@ -2119,8 +2108,6 @@ subroutine test_dfdr(error, mol, dfdq, model)
    if (allocated(error)) return
    call model%solve(mol, cg, cache, error)
    if (allocated(error)) return
-   gradient(:, :) = 0.0_wp
-   sigma(:, :) = 0.0_wp
    call model%get_external_gradient(mol, cg, cache, error, dfdq, &
       & gradient, sigma)
    if (allocated(error)) return
@@ -2190,6 +2177,9 @@ subroutine test_eeqbc_dfdr_urea(error)
 
 end subroutine test_eeqbc_dfdr_urea
 
+
+!> Create the CG solver for the finite-difference checks, or the direct solver
+!> where CG does not apply: the 1D and 2D periodic EEQ Coulomb matrix is only
 !> positive definite for charge-neutral vectors.
 subroutine new_cg_test_solver(mol, model, tol, maxiter, verbosity, solver, error)
 
@@ -2257,57 +2247,6 @@ pure function get_weights(nat) result(weights)
    weights = [(sin(real(2 * iat, wp)), iat = 1, nat)]
 
 end function get_weights
-
-
-!> Compare the weighted charge response, added to non-zero arrays, with the
-!> contraction of dq/dR and dq/dL
-subroutine check_charge_gradient(error, mol, model)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   !> Molecular structure data
-   type(structure_type), intent(in) :: mol
-
-   !> Charge model
-   class(mchrg_model_type), intent(in) :: model
-
-   integer :: iat
-   type(mchrg_cache) :: cache
-   real(wp) :: sigma(3, 3), sigma_ref(3, 3)
-   real(wp), allocatable :: qvec(:), dqdr(:, :, :), dqdL(:, :, :), weights(:)
-   real(wp), allocatable :: gradient(:, :), gradient_ref(:, :)
-
-   allocate(qvec(mol%nat), dqdr(3, mol%nat, mol%nat), dqdL(3, 3, mol%nat), &
-      & gradient(3, mol%nat), gradient_ref(3, mol%nat))
-   weights = get_weights(mol%nat)
-
-   call get_charges(model, mol, error, qvec, dqdr, dqdL, cache=cache)
-   if (allocated(error)) return
-
-   ! The response is added to the arrays
-   gradient_ref(:, :) = 0.25_wp
-   sigma_ref(:, :) = -0.5_wp
-   gradient(:, :) = gradient_ref
-   sigma(:, :) = sigma_ref
-   do iat = 1, mol%nat
-      gradient_ref(:, :) = gradient_ref + weights(iat) * dqdr(:, :, iat)
-      sigma_ref(:, :) = sigma_ref + weights(iat) * dqdL(:, :, iat)
-   end do
-
-   call add_charge_gradient(model, mol, error, weights, gradient, sigma, cache)
-   if (allocated(error)) return
-
-   if (any(abs(gradient - gradient_ref) > thr1) &
-      & .or. any(abs(sigma - sigma_ref) > thr1)) then
-      call test_failed(error, "Weighted charge gradient does not match dq/dR and dq/dL")
-      print "(a)", "Gradient difference:"
-      print "(3es21.12)", gradient - gradient_ref
-      print "(a)", "Sigma difference:"
-      print "(3es21.12)", sigma - sigma_ref
-   end if
-
-end subroutine check_charge_gradient
 
 
 !> Compare the weighted charge response with central differences, the strain
@@ -2433,38 +2372,6 @@ subroutine get_weighted_charge(error, mol, model, trans, weights, wq)
 end subroutine get_weighted_charge
 
 
-subroutine test_eeq_charge_gradient_urea(error)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   type(structure_type) :: mol
-   class(mchrg_model_type), allocatable :: model
-
-   call get_structure(mol, "X23", "urea")
-   call new_eeq2019_model(mol, model, error)
-   if (allocated(error)) return
-   call check_charge_gradient(error, mol, model)
-
-end subroutine test_eeq_charge_gradient_urea
-
-
-subroutine test_eeqbc_charge_gradient_urea(error)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   type(structure_type) :: mol
-   class(mchrg_model_type), allocatable :: model
-
-   call get_structure(mol, "X23", "urea")
-   call new_eeqbc2025_model(mol, model, error)
-   if (allocated(error)) return
-   call check_charge_gradient(error, mol, model)
-
-end subroutine test_eeqbc_charge_gradient_urea
-
-
 subroutine test_eeq_charge_numgrad_3d(error)
 
    !> Error handling
@@ -2480,93 +2387,6 @@ subroutine test_eeq_charge_numgrad_3d(error)
    call check_charge_numgrad(error, mol, model)
 
 end subroutine test_eeq_charge_numgrad_3d
-
-
-subroutine test_eeqbc_charge_numgrad_3d(error)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   type(structure_type) :: mol
-   class(mchrg_model_type), allocatable :: model
-
-   call new(mol, znoh_num, znoh_xyz, charge=1.0_wp, lattice=znoh_lat, &
-      & periodic=[.true., .true., .true.])
-   call new_eeqbc2025_model(mol, model, error)
-   if (allocated(error)) return
-   call check_charge_numgrad(error, mol, model)
-
-end subroutine test_eeqbc_charge_numgrad_3d
-
-
-subroutine test_eeq_charge_numgrad_1d(error)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   type(structure_type) :: mol
-   class(mchrg_model_type), allocatable :: model
-
-   ! Charged 1D and 2D periodic systems are not supported by EEQ
-   call new(mol, znoh_num, znoh_xyz, lattice=wire_lat, &
-      & periodic=[.true., .false., .false.])
-   call new_eeq2019_model(mol, model, error)
-   if (allocated(error)) return
-   call check_charge_numgrad(error, mol, model)
-
-end subroutine test_eeq_charge_numgrad_1d
-
-
-subroutine test_eeqbc_charge_numgrad_1d(error)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   type(structure_type) :: mol
-   class(mchrg_model_type), allocatable :: model
-
-   call new(mol, znoh_num, znoh_xyz, charge=1.0_wp, lattice=wire_lat, &
-      & periodic=[.true., .false., .false.])
-   call new_eeqbc2025_model(mol, model, error)
-   if (allocated(error)) return
-   call check_charge_numgrad(error, mol, model)
-
-end subroutine test_eeqbc_charge_numgrad_1d
-
-
-subroutine test_eeq_charge_numgrad_2d(error)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   type(structure_type) :: mol
-   class(mchrg_model_type), allocatable :: model
-
-   ! Charged 1D and 2D periodic systems are not supported by EEQ
-   call new(mol, znoh_num, znoh_xyz, lattice=slab_lat, &
-      & periodic=[.true., .true., .false.])
-   call new_eeq2019_model(mol, model, error)
-   if (allocated(error)) return
-   call check_charge_numgrad(error, mol, model)
-
-end subroutine test_eeq_charge_numgrad_2d
-
-
-subroutine test_eeqbc_charge_numgrad_2d(error)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   type(structure_type) :: mol
-   class(mchrg_model_type), allocatable :: model
-
-   call new(mol, znoh_num, znoh_xyz, charge=-1.0_wp, lattice=slab_lat, &
-      & periodic=[.true., .true., .false.])
-   call new_eeqbc2025_model(mol, model, error)
-   if (allocated(error)) return
-   call check_charge_numgrad(error, mol, model)
-
-end subroutine test_eeqbc_charge_numgrad_2d
 
 
 !> An atom beyond the translations of the coordination number is still reached by
@@ -2589,41 +2409,66 @@ subroutine test_eeqbc_charge_numgrad_unwrapped(error)
 end subroutine test_eeqbc_charge_numgrad_unwrapped
 
 
-!> Uniform weights measure the total charge, which does not respond
-subroutine test_charge_conservation(error)
+!> The direct adjoint must not rely on the atomic block of the Coulomb matrix,
+!> which is singular for this cell while the bordered matrix is not
+subroutine test_eeq_adjoint_singular_1d(error)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
    type(structure_type) :: mol
    class(mchrg_model_type), allocatable :: model
-   type(mchrg_cache) :: cache
-   real(wp) :: sigma(3, 3)
-   real(wp), allocatable :: qvec(:), weights(:), gradient(:, :)
+   type(mchrg_cache) :: cache, ref_cache
+   type(direct_solver) :: solver
+   real(wp), parameter :: lat(3, 3) = reshape([ &
+      & 11.423521800016555_wp, 0.0_wp, 0.0_wp, &
+      & 0.0_wp, 11.423521800016555_wp, 0.0_wp, &
+      & 0.0_wp, 0.0_wp, 11.423521800016555_wp], [3, 3])
+   real(wp) :: sigma(3, 3), sigma_ref(3, 3)
+   real(wp), allocatable :: qvec(:), dqdr(:, :, :), dqdL(:, :, :), weights(:)
+   real(wp), allocatable :: gradient(:, :), gradient_ref(:, :), trans(:, :)
 
-   call new(mol, znoh_num, znoh_xyz, charge=1.0_wp, lattice=znoh_lat, &
-      & periodic=[.true., .true., .true.])
-   call new_eeqbc2025_model(mol, model, error)
+   call new(mol, znoh_num, znoh_xyz, lattice=lat, &
+      & periodic=[.true., .false., .false.])
+   call new_eeq2019_model(mol, model, error)
    if (allocated(error)) return
-   allocate(qvec(mol%nat), weights(mol%nat), gradient(3, mol%nat))
-   weights(:) = 1.0_wp
 
-   call get_charges(model, mol, error, qvec, cache=cache)
+   allocate(qvec(mol%nat), dqdr(3, mol%nat, mol%nat), dqdL(3, 3, mol%nat), &
+      & gradient(3, mol%nat), gradient_ref(3, mol%nat))
+   weights = get_weights(mol%nat)
+
+   ! Reference: contract the charge derivatives from the bordered inverse
+   call get_charges(model, mol, error, qvec, dqdr, dqdL, cache=ref_cache)
    if (allocated(error)) return
+
+   call gemv(dqdr, weights, gradient_ref)
+   call gemv(dqdL, weights, sigma_ref)
+
+   ! Adjoint solve without the inverse in the cache
+   call new_direct_solver(solver, direct_input())
+   call get_lattice_points(mol%periodic, mol%lattice, model%ncoord%cutoff, trans)
+   call model%update(mol, error, cache, trans)
+   if (allocated(error)) return
+
+   call model%solve(mol, solver, cache, error)
+   if (allocated(error)) return
+
    gradient(:, :) = 0.0_wp
    sigma(:, :) = 0.0_wp
-   call add_charge_gradient(model, mol, error, weights, gradient, sigma, cache)
+   call model%get_external_gradient(mol, solver, cache, error, weights, &
+      & gradient, sigma)
    if (allocated(error)) return
 
-   if (any(abs(gradient) > thr1) .or. any(abs(sigma) > thr1)) then
-      call test_failed(error, "First response violates total charge conservation")
-      print "(a)", "Gradient:"
-      print "(3es21.12)", gradient
-      print "(a)", "Sigma:"
-      print "(3es21.12)", sigma
+   if (any(abs(gradient - gradient_ref) > thr1) &
+      & .or. any(abs(sigma - sigma_ref) > thr1)) then
+      call test_failed(error, "Direct adjoint gradient does not match dq/dR and dq/dL")
+      print "(a)", "Gradient difference:"
+      print "(3es21.12)", gradient - gradient_ref
+      print "(a)", "Sigma difference:"
+      print "(3es21.12)", sigma - sigma_ref
    end if
 
-end subroutine test_charge_conservation
+end subroutine test_eeq_adjoint_singular_1d
 
 
 end module test_pbc

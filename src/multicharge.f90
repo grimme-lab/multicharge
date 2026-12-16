@@ -18,6 +18,8 @@ module multicharge
       & get_eeqbc_charges, add_charge_gradient, add_charge_hessian
    use multicharge_model, only : mchrg_model_type
    use multicharge_model_cache, only : mchrg_cache, wipe_cache
+   use multicharge_output, only : write_ascii_model, write_ascii_properties, &
+      & write_ascii_results
    use multicharge_param, only : new_eeq2019_model, new_eeqbc2025_model, mchrg_model
    use multicharge_version, only : get_multicharge_version
    implicit none

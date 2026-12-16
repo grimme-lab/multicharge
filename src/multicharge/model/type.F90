@@ -483,11 +483,20 @@ subroutine get_adjoint(mol, solver, cache, error, dfdq, padj)
    !> Adjoint vector and Lagrange multiplier
    real(wp), intent(out) :: padj(:)
 
-   real(wp), allocatable :: yvec(:), ones(:)
+   real(wp), allocatable :: rhs(:), yvec(:), ones(:)
 
    ! The bordered inverse acts on (df/dq, 0) through its atomic block only
    if (allocated(cache%ainv)) then
       call gemv(cache%ainv(:, :mol%nat), dfdq, padj)
+      return
+   end if
+
+   ! One bordered solve, the atomic block alone may be singular
+   if (.not. solver%need_uncons) then
+      allocate(rhs(mol%nat + 1))
+      rhs(:mol%nat) = dfdq
+      rhs(mol%nat + 1) = 0.0_wp
+      call solver%solve(cache%amat, rhs, padj, error)
       return
    end if
 
