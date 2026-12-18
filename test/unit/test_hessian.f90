@@ -107,7 +107,9 @@ subroutine collect_hessian(testsuite)
       & new_unittest("eeq-3d-halfcell", test_eeq_3d_halfcell), &
       & new_unittest("eeqbc-3d-halfcell", test_eeqbc_3d_halfcell), &
       & new_unittest("eeq-3d-coincident", test_eeq_3d_coincident), &
-      & new_unittest("response-cache", test_response_cache) &
+      & new_unittest("response-cache", test_response_cache), &
+      & new_unittest("response-cache-no-hessian", test_response_cache_no_hessian, &
+      & should_fail=.true.) &
       & ]
 
 end subroutine collect_hessian
@@ -522,7 +524,7 @@ subroutine check_response(error, mol, model)
       & again(3 * n, 3 * n), dqdr(3, n, n), dqdL(3, 3, n), plus(3 * n))
    weights = [(sin(real(2 * i, wp)), i = 1, n)]
 
-   call get_charges(model, mol, error, q, cache=cache)
+   call get_charges(model, mol, error, q, cache=cache, hessian=.true.)
    if (allocated(error)) return
 
    hess = 0.0_wp
@@ -640,10 +642,10 @@ subroutine test_response_cache(error)
    call new_eeqbc2025_model(mol, model, error)
    if (allocated(error)) return
 
-   call get_charges(model, mol, error, q, dqdr=dqdr, cache=cache)
+   call get_charges(model, mol, error, q, dqdr, dqdL, cache, hessian=.true.)
    if (allocated(error)) return
 
-   call get_charges(model, mol, error, refq, refdr, dqdL, fresh)
+   call get_charges(model, mol, error, refq, refdr, dqdL, fresh, hessian=.true.)
    if (allocated(error)) return
 
    if (maxval(abs(q - refq)) > 1.0e-12_wp .or. &
@@ -669,6 +671,31 @@ subroutine test_response_cache(error)
 end subroutine test_response_cache
 
 
+!> Test error call for the charge Hessian from a cache filled without hessian
+subroutine test_response_cache_no_hessian(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+   type(mchrg_cache) :: cache
+   class(mchrg_model_type), allocatable :: model
+   real(wp) :: q(3), hess(9, 9), weights(3)
+
+   call new(mol, num_tri, xyz_tri)
+   call new_eeq2019_model(mol, model, error)
+   if (allocated(error)) return
+
+   call get_charges(model, mol, error, q, cache=cache)
+   if (allocated(error)) return
+
+   weights = [0.3_wp, -0.7_wp, 0.5_wp]
+   hess = 0.0_wp
+   call add_charge_hessian(model, mol, error, weights, hess, cache)
+
+end subroutine test_response_cache_no_hessian
+
+
 !> Lattice-equivalent atoms (r = 0 under a lattice shift) must not produce NaN.
 subroutine test_eeq_3d_coincident(error)
 
@@ -685,7 +712,7 @@ subroutine test_eeq_3d_coincident(error)
    call new_eeq2019_model(mol, model, error)
    if (allocated(error)) return
 
-   call get_charges(model, mol, error, q, cache=cache)
+   call get_charges(model, mol, error, q, cache=cache, hessian=.true.)
    if (allocated(error)) return
 
    weights = [0.4_wp, -0.9_wp]

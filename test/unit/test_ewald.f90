@@ -702,9 +702,9 @@ subroutine eval_equiv_cell(model, mol, weights, energy, grad, sigma, qvec, &
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, energy=energy, qvec=qvec)
    if (allocated(error)) return
-   call model%get_electrostatic_gradient(mol, cache, error, grad, sigma)
+   call model%get_gradient(mol, cache, error, grad, sigma)
    if (allocated(error)) return
-   call model%get_charge_derivs(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
+   call model%get_charge_response(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
    if (allocated(error)) return
    ! The charge Hessian needs the Cartesian response in the cache
    cache%dqdr = dqdr

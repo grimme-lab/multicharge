@@ -21,7 +21,7 @@
 module multicharge_charge
    use, intrinsic :: iso_fortran_env, only : output_unit
    use mctc_cutoff, only : get_lattice_points
-   use mctc_env, only : error_type, wp
+   use mctc_env, only : error_type, fatal_error, wp
    use mctc_io, only : structure_type
    use multicharge_model_cache, only : mchrg_cache
    use multicharge_model_type, only : mchrg_model_type
@@ -39,7 +39,7 @@ contains
 
 
 !> Classical electronegativity equilibration charges
-subroutine get_charges(mchrg_model, mol, error, qvec, dqdr, dqdL, cache)
+subroutine get_charges(mchrg_model, mol, error, qvec, dqdr, dqdL, cache, hessian)
 
    !> Multicharge model
    class(mchrg_model_type), intent(in) :: mchrg_model
@@ -59,28 +59,44 @@ subroutine get_charges(mchrg_model, mol, error, qvec, dqdr, dqdL, cache)
    !> Derivative of the partial charges w.r.t. strain deformations
    real(wp), intent(out), contiguous, optional :: dqdL(:, :, :)
 
-   !> Response cache for add_charge_hessian, discarded on entry
+   !> Cache for add_charge_gradient and add_charge_hessian, discarded on entry
    type(mchrg_cache), intent(inout), optional, target :: cache
+
+   !> Keep the charge response in the cache for add_charge_hessian, default false
+   logical, intent(in), optional :: hessian
 
    type(mchrg_cache), target :: local_cache
    type(mchrg_cache), pointer :: ptr
-   logical :: qcp
+   logical :: keep_response, qcp
    real(wp), allocatable :: trans(:, :)
    real(wp), allocatable :: dqdr_resp(:, :, :), dqdL_resp(:, :, :)
    type(direct_solver) :: solver
+
+   if (present(dqdr) .neqv. present(dqdL)) then
+      call fatal_error(error, "Charge derivatives require both dqdr and dqdL")
+      return
+   end if
+
+   keep_response = .false.
+   if (present(hessian)) keep_response = hessian
+   if (keep_response .and. .not. present(cache)) then
+      call fatal_error(error, "Charge Hessian requires a cache to keep the response")
+      return
+   end if
 
    call new_direct_solver(solver, direct_input())
 
    if (present(cache)) then
       ! Discard state retained from an earlier call
-      cache = local_cache
+      call cache%reset()
       ptr => cache
    else
       ptr => local_cache
    end if
 
-   ! The charge Hessian needs the full inverse and the Cartesian response
-   qcp = present(cache) .or. present(dqdr) .or. present(dqdL)
+   ! The charge gradient only needs the solved charges, the charge Hessian
+   ! needs the full inverse and the Cartesian response
+   qcp = keep_response .or. present(dqdr)
 
    call get_lattice_points(mol%periodic, mol%lattice, &
       & mchrg_model%ncoord%cutoff, trans, error)
@@ -94,18 +110,21 @@ subroutine get_charges(mchrg_model, mol, error, qvec, dqdr, dqdL, cache)
 
    if (qcp) then
       allocate(dqdr_resp(3, mol%nat, mol%nat), dqdL_resp(3, 3, mol%nat))
-      call mchrg_model%get_charge_derivs(mol, solver, ptr, error, &
+      call mchrg_model%get_charge_response(mol, solver, ptr, error, &
          & dqdr_resp, dqdL_resp)
       if (allocated(error)) return
-      if (present(dqdr)) dqdr(:, :, :) = dqdr_resp
-      if (present(dqdL)) dqdL(:, :, :) = dqdL_resp
-      if (present(cache)) call move_alloc(dqdr_resp, cache%dqdr)
+
+      if (present(dqdr)) then
+         dqdr(:, :, :) = dqdr_resp
+         dqdL(:, :, :) = dqdL_resp
+      end if
+      if (keep_response) call move_alloc(dqdr_resp, cache%dqdr)
    end if
 
 end subroutine get_charges
 
 
-!> Add sum_i weights(i) dq_i/dR and dq_i/dL using the response cache from get_charges
+!> Add sum_i weights(i) dq_i/dR and dq_i/dL using the cache from get_charges
 subroutine add_charge_gradient(mchrg_model, mol, error, weights, gradient, &
    & sigma, cache)
 
@@ -127,7 +146,7 @@ subroutine add_charge_gradient(mchrg_model, mol, error, weights, gradient, &
    !> Strain derivative, the weighted first response is added to it
    real(wp), intent(inout) :: sigma(:, :)
 
-   !> Response cache retained by get_charges
+   !> Cache retained by get_charges
    type(mchrg_cache), intent(inout) :: cache
 
    type(direct_solver) :: solver
@@ -140,7 +159,7 @@ subroutine add_charge_gradient(mchrg_model, mol, error, weights, gradient, &
 end subroutine add_charge_gradient
 
 
-!> Add sum_i weights(i) d2q_i/dR2 using the response cache from get_charges
+!> Add sum_i weights(i) d2q_i/dR2 using the cache from get_charges with hessian
 subroutine add_charge_hessian(mchrg_model, mol, error, weights, hessian, cache)
 
    !> Multicharge model
@@ -158,7 +177,7 @@ subroutine add_charge_hessian(mchrg_model, mol, error, weights, hessian, cache)
    !> Cartesian Hessian matrix
    real(wp), intent(inout) :: hessian(:, :)
 
-   !> Response cache retained by get_charges
+   !> Cache retained by get_charges with hessian
    type(mchrg_cache), intent(inout) :: cache
 
    call mchrg_model%add_charge_hessian(mol, error, weights, hessian, cache)

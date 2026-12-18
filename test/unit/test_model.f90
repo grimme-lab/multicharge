@@ -41,11 +41,6 @@ module test_model
    real(wp), parameter :: thr1 = 1.0e5_wp*epsilon(1.0_wp)
    real(wp), parameter :: thr2 = sqrt(epsilon(1.0_wp))
 
-   !> Positions of the Zn-O-H test system
-   real(wp), parameter :: znoh_xyz(3, 3) = reshape([ &
-      & 0.0_wp, 0.0_wp, 0.0_wp, 3.0_wp, 0.1_wp, 0.2_wp, &
-      & 0.5_wp, 2.0_wp, 0.3_wp], [3, 3])
-
 contains
 
 !> Collect all exported unit tests
@@ -665,7 +660,7 @@ subroutine test_numgrad(error, mol, model)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, unit=output_unit)
    if (allocated(error)) return
-   call model%get_electrostatic_gradient(mol, cache, error, gradient, sigma)
+   call model%get_gradient(mol, cache, error, gradient, sigma)
    if (allocated(error)) return
 
    if (any(abs(gradient(:, :) - numgrad(:, :)) > thr2)) then
@@ -760,7 +755,7 @@ subroutine test_numsigma(error, mol, model)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, unit=output_unit)
    if (allocated(error)) return
-   call model%get_electrostatic_gradient(mol, cache, error, gradient, sigma)
+   call model%get_gradient(mol, cache, error, gradient, sigma)
    if (allocated(error)) return
 
    if (any(abs(sigma(:, :) - numsigma(:, :)) > thr2)) then
@@ -837,7 +832,7 @@ subroutine test_numdqdr(error, mol, model)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, unit=output_unit)
    if (allocated(error)) return
-   call model%get_charge_derivs(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
+   call model%get_charge_response(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
    if (allocated(error)) return
 
    if (any(abs(dqdr(:, :, :) - numdr(:, :, :)) > thr2)) then
@@ -925,7 +920,7 @@ subroutine test_numdqdL(error, mol, model)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, unit=output_unit)
    if (allocated(error)) return
-   call model%get_charge_derivs(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
+   call model%get_charge_response(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
    if (allocated(error)) return
 
    if (any(abs(dqdL(:, :, :) - numdL(:, :, :)) > thr2)) then
@@ -1873,7 +1868,7 @@ subroutine test_dfdr(error, mol, dfdq, model)
    if (allocated(error)) return
    call model%solve(mol, direct, cache, error)
    if (allocated(error)) return
-   call model%get_charge_derivs(mol, direct, cache, error, dqdr=dqdr, dqdL=dqdL)
+   call model%get_charge_response(mol, direct, cache, error, dqdr=dqdr, dqdL=dqdL)
    if (allocated(error)) return
    ! The contributions are added to the arrays
    gradient_ref(:, :) = 0.25_wp
@@ -1988,7 +1983,8 @@ subroutine test_cg_solve_errors(error)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, solve_error, qvec=qvec)
    if (.not. allocated(solve_error)) then
-      call model%get_charge_derivs(mol, solver, cache, solve_error, dqdr=dqdr, dqdL=dqdL)
+      call model%get_charge_response(mol, solver, cache, solve_error, &
+         & dqdr=dqdr, dqdL=dqdL)
    end if
    if (.not. allocated(solve_error)) then
       call test_failed(error, "CG solver accepted a charge derivative request")
@@ -2051,7 +2047,7 @@ subroutine test_cache_solver_switch(error)
    sigma(:, :) = 0.0_wp
    call model%solve(mol, cg, cache, error, energy=energy, qvec=qvec)
    if (allocated(error)) return
-   call model%get_electrostatic_gradient(mol, cache, error, gradient, sigma)
+   call model%get_gradient(mol, cache, error, gradient, sigma)
    if (allocated(error)) return
    if (any(abs(qvec - qref) > thr1)) then
       call test_failed(error, "CG charges do not match the direct solution")
@@ -2063,9 +2059,9 @@ subroutine test_cache_solver_switch(error)
    sref(:, :) = 0.0_wp
    call model%solve(mol, direct, cache, error, energy=eref, qvec=qvec)
    if (allocated(error)) return
-   call model%get_electrostatic_gradient(mol, cache, error, gref, sref)
+   call model%get_gradient(mol, cache, error, gref, sref)
    if (allocated(error)) return
-   call model%get_charge_derivs(mol, direct, cache, error, dqdr, dqdL)
+   call model%get_charge_response(mol, direct, cache, error, dqdr, dqdL)
    if (allocated(error)) return
    if (any(abs(qvec - qref) > thr) .or. any(abs(dqdr - dqdr_ref) > thr) &
       & .or. any(abs(dqdL - dqdL_ref) > thr)) then
@@ -2083,7 +2079,7 @@ subroutine test_cache_solver_switch(error)
    sigma(:, :) = 0.0_wp
    call model%solve(mol, cg, cache, error, energy=energy, qvec=qvec)
    if (allocated(error)) return
-   call model%get_electrostatic_gradient(mol, cache, error, gradient, sigma)
+   call model%get_gradient(mol, cache, error, gradient, sigma)
    if (allocated(error)) return
    if (any(abs(qvec - qref) > thr1) .or. any(abs(energy - eref) > thr1) &
       & .or. any(abs(gradient - gref) > thr1) .or. any(abs(sigma - sref) > thr1)) then
@@ -2125,7 +2121,7 @@ subroutine test_eeqbc_cache_new_geometry(error)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, qvec=qvec)
    if (allocated(error)) return
-   call model%get_charge_derivs(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
+   call model%get_charge_response(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
    if (allocated(error)) return
 
    mol%xyz(:, 1) = mol%xyz(:, 1) + [0.3_wp, -0.2_wp, 0.1_wp]
@@ -2136,7 +2132,7 @@ subroutine test_eeqbc_cache_new_geometry(error)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, qvec=qvec)
    if (allocated(error)) return
-   call model%get_charge_derivs(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
+   call model%get_charge_response(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
    if (allocated(error)) return
 
    if (any(abs(qvec - qref) > thr) .or. any(abs(dqdr - dqdr_ref) > thr) &
@@ -2280,7 +2276,8 @@ subroutine test_eeqbc_charge_numgrad_mb01(error)
 end subroutine test_eeqbc_charge_numgrad_mb01
 
 
-!> Test error call for charge derivatives from a cache updated without qcp
+!> Test error call for charge derivatives from a cache last updated without qcp,
+!> derivatives of an earlier qcp update must not be reused
 subroutine test_charge_derivs_qcp_error(error)
 
    !> Error handling
@@ -2293,18 +2290,23 @@ subroutine test_charge_derivs_qcp_error(error)
    type(direct_solver) :: solver
    real(wp), allocatable :: qvec(:), trans(:, :), dqdr(:, :, :), dqdL(:, :, :)
 
-   call new(mol, [30, 8, 1], znoh_xyz, charge=1.0_wp)
+   call get_structure(mol, "MB16-43", "01")
    call new_eeqbc2025_model(mol, model, error)
    if (allocated(error)) return
    allocate(qvec(mol%nat), dqdr(3, mol%nat, mol%nat), dqdL(3, 3, mol%nat))
    call new_direct_solver(solver, solver_input)
 
    call get_lattice_points(mol%periodic, mol%lattice, model%ncoord%cutoff, trans)
+   call model%update(mol, error, cache, trans, qcp=.true.)
+   if (allocated(error)) return
+
    call model%update(mol, error, cache, trans)
    if (allocated(error)) return
+
    call model%solve(mol, solver, cache, error, qvec=qvec)
    if (allocated(error)) return
-   call model%get_charge_derivs(mol, solver, cache, error, dqdr, dqdL)
+
+   call model%get_charge_response(mol, solver, cache, error, dqdr, dqdL)
 
 end subroutine test_charge_derivs_qcp_error
 

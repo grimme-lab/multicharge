@@ -23,7 +23,7 @@ module multicharge_model_cache
    implicit none
    private
 
-   public :: mchrg_cache, wipe_cache
+   public :: mchrg_cache
 
 
    !> Cache for the charge model
@@ -83,6 +83,11 @@ module multicharge_model_cache
       !> Charge derivatives w.r.t positions retained for the charge Hessian
       real(wp), allocatable :: dqdr(:, :, :)
 
+   contains
+
+      !> Deallocate all components of the cache
+      procedure :: reset
+
    end type mchrg_cache
 
 
@@ -90,10 +95,10 @@ contains
 
 
 !> Deallocate all components of the cache
-subroutine wipe_cache(cache)
+subroutine reset(cache)
 
    !> Cache for the charge model
-   type(mchrg_cache), intent(inout) :: cache
+   class(mchrg_cache), intent(inout) :: cache
 
    if (allocated(cache%cn)) deallocate(cache%cn)
    if (allocated(cache%cntrans)) deallocate(cache%cntrans)
@@ -114,7 +119,7 @@ subroutine wipe_cache(cache)
    if (allocated(cache%dcdL)) deallocate(cache%dcdL)
    if (allocated(cache%dqdr)) deallocate(cache%dqdr)
 
-end subroutine wipe_cache
+end subroutine reset
 
 
 end module multicharge_model_cache

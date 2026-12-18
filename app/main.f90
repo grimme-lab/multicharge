@@ -140,7 +140,7 @@ program main
    end if
 
    if (egrad) then
-      call model%get_electrostatic_gradient(mol, cache, error, gradient, sigma)
+      call model%get_gradient(mol, cache, error, gradient, sigma)
       if (allocated(error)) then
          write(error_unit, "(a)") error%message
          error stop
@@ -148,7 +148,7 @@ program main
    end if
 
    if (qgrad) then
-      call model%get_charge_derivs(mol, solver, cache, error, dqdr, dqdL)
+      call model%get_charge_response(mol, solver, cache, error, dqdr, dqdL)
       if (allocated(error)) then
          write(error_unit, "(a)") error%message
          error stop

@@ -113,9 +113,9 @@ subroutine collect_pbc(testsuite)
       & new_unittest("supercell-1d", test_supercell_1d), &
       & new_unittest("supercell-2d", test_supercell_2d), &
       & new_unittest("supercell-3d", test_supercell_3d), &
-      & new_unittest("eeq-charge-numgrad-3d", test_eeq_charge_numgrad_3d), &
-      & new_unittest("eeqbc-charge-numgrad-unwrapped", test_eeqbc_charge_numgrad_unwrapped), &
-      & new_unittest("eeq-adjoint-singular-1d", test_eeq_adjoint_singular_1d) &
+      & new_unittest("eeq-charge-numgrad-urea", test_eeq_charge_numgrad_urea), &
+      & new_unittest("eeqbc-charge-numgrad-urea-unwrapped", test_eeqbc_charge_numgrad_urea_unwrapped), &
+      & new_unittest("eeq-adjoint-singular-znoh-1d", test_eeq_adjoint_singular_znoh_1d) &
       & ]
 
 end subroutine collect_pbc
@@ -266,7 +266,7 @@ subroutine test_numgrad(error, mol, model)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, unit=output_unit)
    if (allocated(error)) return
-   call model%get_electrostatic_gradient(mol, cache, error, gradient, sigma)
+   call model%get_gradient(mol, cache, error, gradient, sigma)
    if (allocated(error)) return
 
    if (any(abs(gradient(:, :) - numgrad(:, :)) > thr2)) then
@@ -369,7 +369,7 @@ subroutine test_numsigma(error, mol, model)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, unit=output_unit)
    if (allocated(error)) return
-   call model%get_electrostatic_gradient(mol, cache, error, gradient, sigma)
+   call model%get_gradient(mol, cache, error, gradient, sigma)
    if (allocated(error)) return
 
    if (any(abs(sigma(:, :) - numsigma(:, :)) > thr2)) then
@@ -857,7 +857,7 @@ subroutine test_numdqdr(error, mol, model)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, unit=output_unit)
    if (allocated(error)) return
-   call model%get_charge_derivs(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
+   call model%get_charge_response(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
    if (allocated(error)) return
 
    if (any(abs(dqdr(:, :, :) - numdr(:, :, :)) > thr2)) then
@@ -955,7 +955,7 @@ subroutine test_numdqdL(error, mol, model)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, unit=output_unit)
    if (allocated(error)) return
-   call model%get_charge_derivs(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
+   call model%get_charge_response(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
    if (allocated(error)) return
 
    if (any(abs(dqdL(:, :, :) - numdL(:, :, :)) > thr2)) then
@@ -1462,10 +1462,10 @@ subroutine check_reduced_pbc(error, ndim, model_id, xyz, lat_active, charge, &
       call new_test_model(mol, model_id, model, error)
       if (allocated(error)) return
 
-      call get_charges(model, mol, error, q1, dqdr1, dqdL1, cache=c1)
+      call get_charges(model, mol, error, q1, dqdr1, dqdL1, c1, hessian=.true.)
       if (allocated(error)) return
 
-      call get_charges(model, mol_big, error, q2, dqdr2, dqdL2, cache=c2)
+      call get_charges(model, mol_big, error, q2, dqdr2, dqdL2, c2, hessian=.true.)
       if (allocated(error)) return
 
       h1 = 0.0_wp
@@ -1656,10 +1656,12 @@ subroutine check_shared_vs_fresh(error, mol, model_id, shared_cache)
    call new_test_model(mol, model_id, model, error)
    if (allocated(error)) return
 
-   call get_charges(model, mol, error, q_s, dqdr_s, dqdL_s, cache=shared_cache)
+   call get_charges(model, mol, error, q_s, dqdr_s, dqdL_s, shared_cache, &
+      & hessian=.true.)
    if (allocated(error)) return
 
-   call get_charges(model, mol, error, q_f, dqdr_f, dqdL_f, cache=fresh_cache)
+   call get_charges(model, mol, error, q_f, dqdr_f, dqdL_f, fresh_cache, &
+      & hessian=.true.)
    if (allocated(error)) return
 
    h_s = 0.0_wp
@@ -2089,7 +2091,7 @@ subroutine test_dfdr(error, mol, dfdq, model)
    if (allocated(error)) return
    call model%solve(mol, direct, cache, error)
    if (allocated(error)) return
-   call model%get_charge_derivs(mol, direct, cache, error, dqdr=dqdr, dqdL=dqdL)
+   call model%get_charge_response(mol, direct, cache, error, dqdr=dqdr, dqdL=dqdL)
    if (allocated(error)) return
    ! The contributions are added to the arrays
    gradient_ref(:, :) = 0.25_wp
@@ -2372,7 +2374,8 @@ subroutine get_weighted_charge(error, mol, model, trans, weights, wq)
 end subroutine get_weighted_charge
 
 
-subroutine test_eeq_charge_numgrad_3d(error)
+!> Charged urea crystal
+subroutine test_eeq_charge_numgrad_urea(error)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
@@ -2380,18 +2383,18 @@ subroutine test_eeq_charge_numgrad_3d(error)
    type(structure_type) :: mol
    class(mchrg_model_type), allocatable :: model
 
-   call new(mol, znoh_num, znoh_xyz, charge=1.0_wp, lattice=znoh_lat, &
-      & periodic=[.true., .true., .true.])
+   call get_structure(mol, "X23", "urea")
+   mol%charge = 1.0_wp
    call new_eeq2019_model(mol, model, error)
    if (allocated(error)) return
    call check_charge_numgrad(error, mol, model)
 
-end subroutine test_eeq_charge_numgrad_3d
+end subroutine test_eeq_charge_numgrad_urea
 
 
 !> An atom beyond the translations of the coordination number is still reached by
 !> the capacitance translations, both must keep to their own set in the gradient
-subroutine test_eeqbc_charge_numgrad_unwrapped(error)
+subroutine test_eeqbc_charge_numgrad_urea_unwrapped(error)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
@@ -2399,19 +2402,19 @@ subroutine test_eeqbc_charge_numgrad_unwrapped(error)
    type(structure_type) :: mol
    class(mchrg_model_type), allocatable :: model
 
-   call new(mol, znoh_num, znoh_xyz, charge=1.0_wp, lattice=znoh_lat, &
-      & periodic=[.true., .true., .true.])
+   call get_structure(mol, "X23", "urea")
+   mol%charge = 1.0_wp
    mol%xyz(:, 1) = mol%xyz(:, 1) + 8 * mol%lattice(:, 1)
    call new_eeqbc2025_model(mol, model, error)
    if (allocated(error)) return
    call check_charge_numgrad(error, mol, model)
 
-end subroutine test_eeqbc_charge_numgrad_unwrapped
+end subroutine test_eeqbc_charge_numgrad_urea_unwrapped
 
 
 !> The direct adjoint must not rely on the atomic block of the Coulomb matrix,
 !> which is singular for this cell while the bordered matrix is not
-subroutine test_eeq_adjoint_singular_1d(error)
+subroutine test_eeq_adjoint_singular_znoh_1d(error)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
@@ -2468,7 +2471,7 @@ subroutine test_eeq_adjoint_singular_1d(error)
       print "(3es21.12)", sigma - sigma_ref
    end if
 
-end subroutine test_eeq_adjoint_singular_1d
+end subroutine test_eeq_adjoint_singular_znoh_1d
 
 
 end module test_pbc

@@ -61,10 +61,10 @@ module multicharge_model_type
    contains
       !> Solve linear equations for the charge model
       procedure :: solve
-      !> Gradient of the electrostatic energy at the charges of a solve
-      procedure :: get_electrostatic_gradient
-      !> Derivatives of the charges w.r.t. positions and lattice vectors
-      procedure :: get_charge_derivs
+      !> Gradient of the model energy at the charges of a solve
+      procedure :: get_gradient
+      !> Charge response, derivatives of the charges w.r.t. positions and strain
+      procedure :: get_charge_response
       !> Adjoint gradient of an external function of the charges
       procedure :: get_external_gradient
       !> Contract the second charge response with fixed atomic weights
@@ -84,14 +84,14 @@ module multicharge_model_type
       !> Calculate Coulomb matrix derivatives
       procedure(get_coulomb_derivs), deferred :: get_coulomb_derivs
       !> Contract the explicit system derivatives with a charge-like vector
-      procedure(get_grad), deferred :: get_grad
+      procedure(add_model_gradient), deferred :: add_model_gradient
    end type mchrg_model_type
 
 
    abstract interface
 
       !> Update the cache for a structure, derivatives are only formed with qcp and
-      !> those of a previous update are kept otherwise
+      !> those of a previous structure are discarded otherwise
       subroutine update(self, mol, error, cache, trans, qcp)
          import :: mchrg_model_type, structure_type, error_type, mchrg_cache, wp
 
@@ -189,9 +189,9 @@ module multicharge_model_type
       end subroutine get_xvec_derivs
 
       !> Add alpha p^T (dA/dR q) + beta p^T dx/dR at the cached charges q
-      subroutine get_grad(self, mol, cache, pvec, gradient, sigma, error, &
-         & alpha, beta)
-         import :: mchrg_model_type, structure_type, mchrg_cache, error_type, wp
+      subroutine add_model_gradient(self, mol, cache, pvec, alpha, beta, &
+         & gradient, sigma)
+         import :: mchrg_model_type, structure_type, mchrg_cache, wp
 
          !> Multicharge model type
          class(mchrg_model_type), intent(in) :: self
@@ -205,21 +205,18 @@ module multicharge_model_type
          !> Charge-like contraction vector
          real(wp), intent(in) :: pvec(:)
 
-         !> Cartesian gradient, the contraction is added to it
-         real(wp), intent(inout) :: gradient(:, :)
-
-         !> Strain derivative, the contraction is added to it
-         real(wp), intent(inout) :: sigma(:, :)
-
-         !> Error handling
-         type(error_type), allocatable, intent(out) :: error
-
          !> Scaling factor of the Coulomb matrix derivatives
          real(wp), intent(in) :: alpha
 
          !> Scaling factor of the electronegativity derivatives
          real(wp), intent(in) :: beta
-      end subroutine get_grad
+
+         !> Cartesian gradient, the contraction is added to it
+         real(wp), intent(inout) :: gradient(:, :)
+
+         !> Strain derivative, the contraction is added to it
+         real(wp), intent(inout) :: sigma(:, :)
+      end subroutine add_model_gradient
    end interface
 
 contains
@@ -325,9 +322,9 @@ subroutine solve(self, mol, solver, cache, error, energy, qvec, verbosity, unit)
 end subroutine solve
 
 
-!> Add the gradient and virial of the electrostatic energy at the charges of a solve,
+!> Add the gradient and virial of the model energy at the charges of a solve,
 !> q^T (dA/dR q / 2 - dx/dR)
-subroutine get_electrostatic_gradient(self, mol, cache, error, gradient, sigma)
+subroutine get_gradient(self, mol, cache, error, gradient, sigma)
 
    !> Electronegativity equilibration model
    class(mchrg_model_type), intent(in) :: self
@@ -341,21 +338,21 @@ subroutine get_electrostatic_gradient(self, mol, cache, error, gradient, sigma)
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   !> Cartesian gradient of the electrostatic energy, added to
+   !> Cartesian gradient of the model energy, added to
    real(wp), intent(inout), contiguous :: gradient(:, :)
 
-   !> Strain derivative of the electrostatic energy, added to
+   !> Strain derivative of the model energy, added to
    real(wp), intent(inout), contiguous :: sigma(:, :)
 
-   call self%get_grad(mol, cache, cache%vrhs(:mol%nat), gradient, sigma, error, &
-      & alpha=0.5_wp, beta=-1.0_wp)
+   call self%add_model_gradient(mol, cache, cache%vrhs(:mol%nat), 0.5_wp, &
+      & -1.0_wp, gradient, sigma)
 
-end subroutine get_electrostatic_gradient
+end subroutine get_gradient
 
 
 !> Derivatives of the charges w.r.t. atomic positions and lattice vectors,
 !> dq/dR = (dx/dR - dA/dR q) A^-1
-subroutine get_charge_derivs(self, mol, solver, cache, error, dqdr, dqdL)
+subroutine get_charge_response(self, mol, solver, cache, error, dqdr, dqdL)
 
    !> Electronegativity equilibration model
    class(mchrg_model_type), intent(in) :: self
@@ -418,7 +415,7 @@ subroutine get_charge_derivs(self, mol, solver, cache, error, dqdr, dqdL)
    if (present(dqdr)) call gemm(dxdr, cache%ainv(:, :mol%nat), dqdr)
    if (present(dqdL)) call gemm(dxdL, cache%ainv(:, :mol%nat), dqdL)
 
-end subroutine get_charge_derivs
+end subroutine get_charge_response
 
 
 !> Add the adjoint gradient of an external function f(q) of the cached charges:
@@ -450,14 +447,14 @@ subroutine get_external_gradient(self, mol, solver, cache, error, &
    !> Strain derivative, the external contribution is added to it
    real(wp), intent(inout) :: dfdL(:, :)
 
-   real(wp), allocatable :: padj(:)
+   real(wp), allocatable :: adjoint(:)
 
-   allocate(padj(mol%nat + 1))
-   call get_adjoint(mol, solver, cache, error, dfdq, padj)
+   allocate(adjoint(mol%nat + 1))
+   call get_adjoint(mol, solver, cache, error, dfdq, adjoint)
    if (allocated(error)) return
 
-   call self%get_grad(mol, cache, padj(:mol%nat), dfdr, dfdL, error, &
-      & alpha=-1.0_wp, beta=1.0_wp)
+   call self%add_model_gradient(mol, cache, adjoint(:mol%nat), -1.0_wp, 1.0_wp, &
+      & dfdr, dfdL)
 
 end subroutine get_external_gradient
 
@@ -481,7 +478,7 @@ subroutine get_adjoint(mol, solver, cache, error, dfdq, padj)
    real(wp), intent(in) :: dfdq(:)
 
    !> Adjoint vector and Lagrange multiplier
-   real(wp), intent(out) :: padj(:)
+   real(wp), intent(out), contiguous :: padj(:)
 
    real(wp), allocatable :: rhs(:), yvec(:), ones(:)
 
@@ -547,6 +544,12 @@ subroutine add_charge_hessian(self, mol, error, weights, hessian, cache)
    integer :: nat
    real(wp), allocatable :: adj(:)
    real(wp), allocatable :: dadr(:, :, :), dadL(:, :, :)
+
+   if (.not. (allocated(cache%ainv) .and. allocated(cache%dqdr))) then
+      call fatal_error(error, "Charge Hessian requires the inverse and dq/dR "//&
+         & "in the cache, request them with hessian in get_charges")
+      return
+   end if
 
    nat = mol%nat
    allocate(adj(nat))
