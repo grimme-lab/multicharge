@@ -75,6 +75,10 @@ program tester
       error stop 1
    end if
 
+   ! Main program variables are implicitly saved and not deallocated automatically
+   deallocate(testsuites)
+   if (allocated(suite_name)) deallocate(suite_name)
+   if (allocated(test_name)) deallocate(test_name)
 
 end program tester
 

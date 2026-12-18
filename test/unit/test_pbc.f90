@@ -22,14 +22,16 @@ module test_pbc
    use mctc_io_convert, only: aatoau
    use mctc_io_structure, only: structure_type, new
    use mstore, only: get_structure
-   use multicharge, only: get_charges, add_charge_hessian
+   use multicharge, only: get_charges, add_charge_gradient, add_charge_hessian
+   use multicharge_blas, only: gemv
    use multicharge_model_cache, only : mchrg_cache
    use multicharge_model_eeqbc, only: eeqbc_model
    use multicharge_model_type, only : mchrg_model_type
    use multicharge_param, only: mchrg_model, new_eeq2019_model, new_eeqbc2025_model
    use multicharge_solver, only : new_mchrg_solver
-   use multicharge_solver_cg, only : cg_input
-   use multicharge_solver_direct, only : direct_input
+   use multicharge_solver_cg, only : cg_input, cg_solver, new_cg_solver
+   use multicharge_solver_direct, only : direct_input, direct_solver, &
+      & new_direct_solver
    use multicharge_solver_type, only : mchrg_solver_type, mchrg_solver_input
    implicit none
    private
@@ -37,6 +39,7 @@ module test_pbc
    public :: collect_pbc
 
    real(wp), parameter :: thr = 1000 * epsilon(1.0_wp)
+   real(wp), parameter :: thr1 = 1.0e5_wp * epsilon(1.0_wp)
    real(wp), parameter :: thr2 = 10 * sqrt(epsilon(1.0_wp))
 
    integer, parameter :: znoh_num(3) = [30, 8, 1]
@@ -97,6 +100,8 @@ subroutine collect_pbc(testsuite)
       & new_unittest("eeqbc-sigma-ice", test_eeqbc_s_ice), &
       & new_unittest("eeqbc-dqdr-urea", test_eeqbc_dqdr_urea), &
       & new_unittest("eeqbc-dqdL-oxacb", test_eeqbc_dqdL_oxacb), &
+      & new_unittest("eeq-dfdr-urea", test_eeq_dfdr_urea), &
+      & new_unittest("eeqbc-dfdr-urea", test_eeqbc_dfdr_urea), &
       & new_unittest("eeq-1d", test_eeq_1d), &
       & new_unittest("eeq-2d", test_eeq_2d), &
       & new_unittest("eeqbc-1d", test_eeqbc_1d), &
@@ -107,7 +112,10 @@ subroutine collect_pbc(testsuite)
       & new_unittest("eeq-slab-3d-limit", test_eeq_slab_3d_limit), &
       & new_unittest("supercell-1d", test_supercell_1d), &
       & new_unittest("supercell-2d", test_supercell_2d), &
-      & new_unittest("supercell-3d", test_supercell_3d) &
+      & new_unittest("supercell-3d", test_supercell_3d), &
+      & new_unittest("eeq-charge-numgrad-urea", test_eeq_charge_numgrad_urea), &
+      & new_unittest("eeqbc-charge-numgrad-urea-unwrapped", test_eeqbc_charge_numgrad_urea_unwrapped), &
+      & new_unittest("eeq-adjoint-singular-znoh-1d", test_eeq_adjoint_singular_znoh_1d) &
       & ]
 
 end subroutine collect_pbc
@@ -161,7 +169,7 @@ subroutine gen_test(error, mol, model, qref, eref)
       allocate(qvec(mol%nat))
    end if
 
-   call model%update(mol, error, cache, trans, grad=.false.)
+   call model%update(mol, error, cache, trans)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, energy=energy, qvec=qvec, unit=output_unit)
    if (allocated(error)) return
@@ -215,7 +223,6 @@ subroutine test_numgrad(error, mol, model)
    real(wp), allocatable :: energy(:), gradient(:, :), sigma(:, :)
    real(wp), allocatable :: numgrad(:, :)
    real(wp) :: er, el
-   logical, parameter :: grad = .true.
 
    ndim = mol%nat
    call new_cg_test_solver(mol, model, tol, maxiter, verbosity, solver, error)
@@ -235,7 +242,7 @@ subroutine test_numgrad(error, mol, model)
       do ic = 1, 3
          energy(:) = 0.0_wp
          mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
-         call model%update(mol, error, cache, trans, grad=.false.)
+         call model%update(mol, error, cache, trans)
          if (allocated(error)) return
          call model%solve(mol, solver, cache, error,energy=energy, unit=output_unit)
          if (allocated(error)) exit lp
@@ -243,7 +250,7 @@ subroutine test_numgrad(error, mol, model)
 
          energy(:) = 0.0_wp
          mol%xyz(ic, iat) = mol%xyz(ic, iat) - 2 * step
-         call model%update(mol, error, cache, trans, grad=.false.)
+         call model%update(mol, error, cache, trans)
          if (allocated(error)) return
          call model%solve(mol, solver, cache, error, energy=energy, unit=output_unit)
          if (allocated(error)) exit lp
@@ -255,10 +262,11 @@ subroutine test_numgrad(error, mol, model)
    end do lp
    if (allocated(error)) return
 
-   call model%update(mol, error, cache, trans, grad)
+   call model%update(mol, error, cache, trans)
    if (allocated(error)) return
-   call model%solve(mol, solver, cache, error, &
-      & gradient=gradient, sigma=sigma, unit=output_unit)
+   call model%solve(mol, solver, cache, error, unit=output_unit)
+   if (allocated(error)) return
+   call model%get_gradient(mol, cache, error, gradient, sigma)
    if (allocated(error)) return
 
    if (any(abs(gradient(:, :) - numgrad(:, :)) > thr2)) then
@@ -299,7 +307,6 @@ subroutine test_numsigma(error, mol, model)
    real(wp), allocatable :: energy(:), gradient(:, :), lattr(:, :)
    real(wp), allocatable :: xyz(:, :), lattice(:, :)
    real(wp) :: er, el, eps(3, 3), numsigma(3, 3), sigma(3, 3)
-   logical, parameter :: grad = .true.
 
    allocate(direct_input :: solver_input)
    select type (solver_input)
@@ -331,7 +338,7 @@ subroutine test_numsigma(error, mol, model)
          mol%xyz(:, :) = matmul(eps, xyz)
          mol%lattice(:, :) = matmul(eps, lattice)
          lattr(:, :) = matmul(eps, trans)
-         call model%update(mol, error, cache, lattr, grad=.false.)
+         call model%update(mol, error, cache, lattr)
          if (allocated(error)) return
          call model%solve(mol, solver, cache, error, energy=energy, unit=output_unit)
          if (allocated(error)) exit lp
@@ -342,7 +349,7 @@ subroutine test_numsigma(error, mol, model)
          mol%xyz(:, :) = matmul(eps, xyz)
          mol%lattice(:, :) = matmul(eps, lattice)
          lattr(:, :) = matmul(eps, trans)
-         call model%update(mol, error, cache, lattr, grad=.false.)
+         call model%update(mol, error, cache, lattr)
          if (allocated(error)) return
          call model%solve(mol, solver, cache, error, energy=energy, unit=output_unit)
          if (allocated(error)) exit lp
@@ -358,10 +365,11 @@ subroutine test_numsigma(error, mol, model)
    if (allocated(error)) return
 
    energy(:) = 0.0_wp
-   call model%update(mol, error, cache, trans, grad)
+   call model%update(mol, error, cache, trans)
    if (allocated(error)) return
-   call model%solve(mol, solver, cache, error, &
-      & gradient=gradient, sigma=sigma, unit=output_unit)
+   call model%solve(mol, solver, cache, error, unit=output_unit)
+   if (allocated(error)) return
+   call model%get_gradient(mol, cache, error, gradient, sigma)
    if (allocated(error)) return
 
    if (any(abs(sigma(:, :) - numsigma(:, :)) > thr2)) then
@@ -400,7 +408,6 @@ subroutine test_dbdr(error, mol, model)
    real(wp), allocatable :: dbdr(:, :, :), dbdL(:, :, :)
    real(wp), allocatable :: numgrad(:, :, :), xvecr(:), xvecl(:)
    type(mchrg_cache), allocatable :: cache
-   logical, parameter :: grad = .true.
 
    call new_cg_test_solver(mol, model, tol, maxiter, verbosity, solver, error)
    if (allocated(error)) return
@@ -419,14 +426,14 @@ subroutine test_dbdr(error, mol, model)
          ! Right-hand side
          xvecr(:) = 0.0_wp
          mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
-         call model%update(mol, error, cache, trans, grad=.false.)
+         call model%update(mol, error, cache, trans)
          if (allocated(error)) return
          call model%get_xvec(mol, cache, xvecr)
 
          ! Left-hand side
          xvecl(:) = 0.0_wp
          mol%xyz(ic, iat) = mol%xyz(ic, iat) - 2 * step
-         call model%update(mol, error, cache, trans, grad=.false.)
+         call model%update(mol, error, cache, trans)
          if (allocated(error)) return
          call model%get_xvec(mol, cache, xvecl)
 
@@ -436,7 +443,7 @@ subroutine test_dbdr(error, mol, model)
    end do lp
 
    ! Analytical gradient
-   call model%update(mol, error, cache, trans, grad)
+   call model%update(mol, error, cache, trans, qcp=.true.)
    if (allocated(error)) return
    call model%get_xvec(mol, cache, xvecl) ! need to call this for xtmp in cache (eeqbc)
    call model%get_xvec_derivs(mol, cache, dbdr, dbdL)
@@ -480,7 +487,6 @@ subroutine test_dbdL(error, mol, model)
    real(wp), allocatable :: xyz(:, :), lattice(:, :), lattr(:, :)
    real(wp) :: eps(3, 3)
    type(mchrg_cache), allocatable :: cache
-   logical, parameter :: grad = .true.
 
    call new_cg_test_solver(mol, model, tol, maxiter, verbosity, solver, error)
    if (allocated(error)) return
@@ -508,7 +514,7 @@ subroutine test_dbdL(error, mol, model)
          mol%xyz(:, :) = matmul(eps, xyz)
          mol%lattice(:, :) = matmul(eps, lattice)
          lattr(:, :) = matmul(eps, trans)
-         call model%update(mol, error, cache, lattr, grad=.false.)
+         call model%update(mol, error, cache, lattr)
          if (allocated(error)) return
          call model%get_xvec(mol, cache, xvecr)
 
@@ -518,7 +524,7 @@ subroutine test_dbdL(error, mol, model)
          mol%xyz(:, :) = matmul(eps, xyz)
          mol%lattice(:, :) = matmul(eps, lattice)
          lattr(:, :) = matmul(eps, trans)
-         call model%update(mol, error, cache, lattr, grad=.false.)
+         call model%update(mol, error, cache, lattr)
          if (allocated(error)) return
          call model%get_xvec(mol, cache, xvecl)
 
@@ -533,7 +539,7 @@ subroutine test_dbdL(error, mol, model)
    end do lp
 
    ! Analytical gradient
-   call model%update(mol, error, cache, trans, grad)
+   call model%update(mol, error, cache, trans, qcp=.true.)
    if (allocated(error)) return
    call model%get_xvec(mol, cache, xvecl) ! need to call this for xtmp in cache (eeqbc)
    call model%get_xvec_derivs(mol, cache, dbdr, dbdL)
@@ -575,7 +581,6 @@ subroutine test_dadr(error, mol, model)
    real(wp), allocatable :: amatr1(:, :), amatr2(:, :), amatl1(:, :), amatl2(:, :)
    type(mchrg_cache), allocatable :: cache
    real(wp), allocatable :: dadr(:, :, :), dadL(:, :, :)
-   logical, parameter :: grad = .true.
 
    ! The Coulomb matrix is always bordered by the charge constraint
    ndim = mol%nat + 1
@@ -592,7 +597,7 @@ subroutine test_dadr(error, mol, model)
    if (allocated(error)) return
 
    ! Obtain the vector of charges
-   call model%update(mol, error, cache, trans, grad=.false.)
+   call model%update(mol, error, cache, trans)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, qvec=qvec, unit=output_unit)
    if (allocated(error)) return
@@ -608,14 +613,14 @@ subroutine test_dadr(error, mol, model)
 
          ! First right-hand side (x+h)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
-         call model%update(mol, error, cache, trans, grad=.false.)
+         call model%update(mol, error, cache, trans)
          if (allocated(error)) return
          call model%get_coulomb_matrix(mol, cache)
          amatr1 = cache%amat
 
          ! Second right-hand side (x+2h)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
-         call model%update(mol, error, cache, trans, grad=.false.)
+         call model%update(mol, error, cache, trans)
          if (allocated(error)) return
          call model%get_coulomb_matrix(mol, cache)
          amatr2 = cache%amat
@@ -625,14 +630,14 @@ subroutine test_dadr(error, mol, model)
 
          ! First left-hand side (x-h)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) - step
-         call model%update(mol, error, cache, trans, grad=.false.)
+         call model%update(mol, error, cache, trans)
          if (allocated(error)) return
          call model%get_coulomb_matrix(mol, cache)
          amatl1 = cache%amat
 
          ! Second left-hand side (x-2h)
          mol%xyz(ic, iat) = mol%xyz(ic, iat) - step
-         call model%update(mol, error, cache, trans, grad=.false.)
+         call model%update(mol, error, cache, trans)
          if (allocated(error)) return
          call model%get_coulomb_matrix(mol, cache)
          amatl2 = cache%amat
@@ -653,7 +658,7 @@ subroutine test_dadr(error, mol, model)
    end do lp
 
    ! Analytical gradient
-   call model%update(mol, error, cache, trans, grad)
+   call model%update(mol, error, cache, trans, qcp=.true.)
    if (allocated(error)) return
    allocate(dadr(3, mol%nat, ndim), dadL(3, 3, ndim))
    call model%get_coulomb_derivs(mol, cache, qvec, dadr, dadL)
@@ -698,7 +703,6 @@ subroutine test_dadL(error, mol, model)
    real(wp) :: eps(3, 3)
    type(mchrg_cache), allocatable :: cache
    real(wp), allocatable :: dadr(:, :, :), dadL(:, :, :)
-   logical, parameter :: grad = .true.
 
    ! The Coulomb matrix is always bordered by the charge constraint
    ndim = mol%nat + 1
@@ -721,7 +725,7 @@ subroutine test_dadL(error, mol, model)
    call get_lattice_points(mol%periodic, mol%lattice, cutoff, trans, error)
    if (allocated(error)) return
 
-   call model%update(mol, error, cache, trans, grad=.false.)
+   call model%update(mol, error, cache, trans)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, qvec=qvec, unit=output_unit)
    if (allocated(error)) return
@@ -739,7 +743,7 @@ subroutine test_dadL(error, mol, model)
          mol%xyz(:, :) = matmul(eps, xyz)
          mol%lattice(:, :) = matmul(eps, lattice)
          lattr(:, :) = matmul(eps, trans)
-         call model%update(mol, error, cache, lattr, grad=.false.)
+         call model%update(mol, error, cache, lattr)
          if (allocated(error)) return
          call model%get_coulomb_matrix(mol, cache)
          if (allocated(error)) exit lp
@@ -750,7 +754,7 @@ subroutine test_dadL(error, mol, model)
          mol%xyz(:, :) = matmul(eps, xyz)
          mol%lattice(:, :) = matmul(eps, lattice)
          lattr(:, :) = matmul(eps, trans)
-         call model%update(mol, error, cache, lattr, grad=.false.)
+         call model%update(mol, error, cache, lattr)
          if (allocated(error)) return
          call model%get_coulomb_matrix(mol, cache)
          if (allocated(error)) exit lp
@@ -769,7 +773,7 @@ subroutine test_dadL(error, mol, model)
    end do lp
    if (allocated(error)) return
 
-   call model%update(mol, error, cache, trans, grad)
+   call model%update(mol, error, cache, trans, qcp=.true.)
    if (allocated(error)) return
    allocate(dadr(3, mol%nat, ndim), dadL(3, 3, ndim))
    call model%get_coulomb_derivs(mol, cache, qvec, dadr, dadL)
@@ -811,7 +815,6 @@ subroutine test_numdqdr(error, mol, model)
    real(wp), allocatable :: trans(:, :)
    real(wp), allocatable :: ql(:), qr(:), dqdr(:, :, :), dqdL(:, :, :)
    real(wp), allocatable :: numdr(:, :, :)
-   logical, parameter :: grad = .true.
 
    allocate(direct_input :: solver_input)
    select type (solver_input)
@@ -833,13 +836,13 @@ subroutine test_numdqdr(error, mol, model)
    lp: do iat = 1, mol%nat
       do ic = 1, 3
          mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
-         call model%update(mol, error, cache, trans, grad=.false.)
+         call model%update(mol, error, cache, trans)
          if (allocated(error)) return
          call model%solve(mol, solver, cache, error, qvec=qr, unit=output_unit)
          if (allocated(error)) exit lp
 
          mol%xyz(ic, iat) = mol%xyz(ic, iat) - 2 * step
-         call model%update(mol, error, cache, trans, grad=.false.)
+         call model%update(mol, error, cache, trans)
          if (allocated(error)) return
          call model%solve(mol, solver, cache, error, qvec=ql, unit=output_unit)
          if (allocated(error)) exit lp
@@ -850,10 +853,11 @@ subroutine test_numdqdr(error, mol, model)
    end do lp
    if (allocated(error)) return
 
-   call model%update(mol, error, cache, trans, grad)
+   call model%update(mol, error, cache, trans, qcp=.true.)
    if (allocated(error)) return
-   call model%solve(mol, solver, cache, error, &
-      & dqdr=dqdr, dqdL=dqdL, unit=output_unit)
+   call model%solve(mol, solver, cache, error, unit=output_unit)
+   if (allocated(error)) return
+   call model%get_charge_response(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
    if (allocated(error)) return
 
    if (any(abs(dqdr(:, :, :) - numdr(:, :, :)) > thr2)) then
@@ -894,7 +898,6 @@ subroutine test_numdqdL(error, mol, model)
    real(wp), allocatable :: qr(:), ql(:), dqdr(:, :, :), dqdL(:, :, :)
    real(wp), allocatable :: lattr(:, :), xyz(:, :), lattice(:, :), numdL(:, :, :)
    real(wp) :: eps(3, 3)
-   logical, parameter :: grad = .true.
 
    allocate(direct_input :: solver_input)
    select type (solver_input)
@@ -925,7 +928,7 @@ subroutine test_numdqdL(error, mol, model)
          mol%xyz(:, :) = matmul(eps, xyz)
          mol%lattice(:, :) = matmul(eps, lattice)
          lattr(:, :) = matmul(eps, trans)
-         call model%update(mol, error, cache, lattr, grad=.false.)
+         call model%update(mol, error, cache, lattr)
          if (allocated(error)) return
          call model%solve(mol, solver, cache, error, qvec=qr, unit=output_unit)
          if (allocated(error)) exit lp
@@ -934,7 +937,7 @@ subroutine test_numdqdL(error, mol, model)
          mol%xyz(:, :) = matmul(eps, xyz)
          mol%lattice(:, :) = matmul(eps, lattice)
          lattr(:, :) = matmul(eps, trans)
-         call model%update(mol, error, cache, lattr, grad=.false.)
+         call model%update(mol, error, cache, lattr)
          if (allocated(error)) return
          call model%solve(mol, solver, cache, error, qvec=ql, unit=output_unit)
          if (allocated(error)) exit lp
@@ -948,10 +951,11 @@ subroutine test_numdqdL(error, mol, model)
    end do lp
    if (allocated(error)) return
 
-   call model%update(mol, error, cache, trans, grad)
+   call model%update(mol, error, cache, trans, qcp=.true.)
    if (allocated(error)) return
-   call model%solve(mol, solver, cache, error, &
-      & dqdr=dqdr, dqdL=dqdL, unit=output_unit)
+   call model%solve(mol, solver, cache, error, unit=output_unit)
+   if (allocated(error)) return
+   call model%get_charge_response(mol, solver, cache, error, dqdr=dqdr, dqdL=dqdL)
    if (allocated(error)) return
 
    if (any(abs(dqdL(:, :, :) - numdL(:, :, :)) > thr2)) then
@@ -1458,10 +1462,10 @@ subroutine check_reduced_pbc(error, ndim, model_id, xyz, lat_active, charge, &
       call new_test_model(mol, model_id, model, error)
       if (allocated(error)) return
 
-      call get_charges(model, mol, error, q1, dqdr1, dqdL1, cache=c1)
+      call get_charges(model, mol, error, q1, dqdr1, dqdL1, c1, hessian=.true.)
       if (allocated(error)) return
 
-      call get_charges(model, mol_big, error, q2, dqdr2, dqdL2, cache=c2)
+      call get_charges(model, mol_big, error, q2, dqdr2, dqdL2, c2, hessian=.true.)
       if (allocated(error)) return
 
       h1 = 0.0_wp
@@ -1652,10 +1656,12 @@ subroutine check_shared_vs_fresh(error, mol, model_id, shared_cache)
    call new_test_model(mol, model_id, model, error)
    if (allocated(error)) return
 
-   call get_charges(model, mol, error, q_s, dqdr_s, dqdL_s, cache=shared_cache)
+   call get_charges(model, mol, error, q_s, dqdr_s, dqdL_s, shared_cache, &
+      & hessian=.true.)
    if (allocated(error)) return
 
-   call get_charges(model, mol, error, q_f, dqdr_f, dqdL_f, cache=fresh_cache)
+   call get_charges(model, mol, error, q_f, dqdr_f, dqdL_f, fresh_cache, &
+      & hessian=.true.)
    if (allocated(error)) return
 
    h_s = 0.0_wp
@@ -2013,7 +2019,7 @@ subroutine solve_cell(mol, model_id, energy, qvec, error)
 
    allocate(energy(mol%nat), qvec(mol%nat))
    energy = 0.0_wp
-   call model%update(mol, error, cache, trans, grad=.false.)
+   call model%update(mol, error, cache, trans)
    if (allocated(error)) return
    call model%solve(mol, solver, cache, error, energy=energy, qvec=qvec)
 
@@ -2045,6 +2051,133 @@ subroutine new_test_model(mol, model_id, model, error)
    end select
 
 end subroutine new_test_model
+
+
+!> Compare the adjoint gradient of f(q) from a CG solve with the contraction
+!> of the charge derivatives from a direct solve
+subroutine test_dfdr(error, mol, dfdq, model)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   !> Molecular structure data
+   type(structure_type), intent(in) :: mol
+
+   !> Derivative of the external function w.r.t. the partial charges
+   real(wp), intent(in) :: dfdq(:)
+
+   !> Electronegativity equilibration model
+   class(mchrg_model_type), intent(in) :: model
+
+   type(mchrg_cache) :: cache
+   type(direct_solver) :: direct
+   type(cg_solver) :: cg
+   type(cg_input) :: input
+   real(wp), parameter :: tol = 1.0e-15_wp
+   integer, parameter :: maxiter = 1000
+   real(wp), allocatable :: trans(:, :)
+   real(wp) :: sigma(3, 3), sigma_ref(3, 3)
+   real(wp), allocatable :: dqdr(:, :, :), dqdL(:, :, :)
+   real(wp), allocatable :: gradient(:, :), gradient_ref(:, :)
+
+   allocate(dqdr(3, mol%nat, mol%nat), dqdL(3, 3, mol%nat), &
+      & gradient(3, mol%nat), gradient_ref(3, mol%nat))
+
+   call get_lattice_points(mol%periodic, mol%lattice, model%ncoord%cutoff, trans)
+
+   ! Reference: contract the charge derivatives of the direct solver
+   call new_direct_solver(direct, direct_input())
+   call model%update(mol, error, cache, trans, qcp=.true.)
+   if (allocated(error)) return
+   call model%solve(mol, direct, cache, error)
+   if (allocated(error)) return
+   call model%get_charge_response(mol, direct, cache, error, dqdr=dqdr, dqdL=dqdL)
+   if (allocated(error)) return
+   ! The contributions are added to the arrays
+   gradient_ref(:, :) = 0.25_wp
+   sigma_ref(:, :) = -0.5_wp
+   gradient(:, :) = gradient_ref
+   sigma(:, :) = sigma_ref
+   call gemv(dqdr, dfdq, gradient_ref, beta=1.0_wp)
+   call gemv(dqdL, dfdq, sigma_ref, beta=1.0_wp)
+
+   ! Adjoint gradient from the unconstrained CG systems
+   input%cgtol = tol
+   input%cgmiter = maxiter
+   call new_cg_solver(cg, input, error)
+   if (allocated(error)) return
+   call model%update(mol, error, cache, trans)
+   if (allocated(error)) return
+   call model%solve(mol, cg, cache, error)
+   if (allocated(error)) return
+   call model%get_external_gradient(mol, cg, cache, error, dfdq, &
+      & gradient, sigma)
+   if (allocated(error)) return
+
+   if (any(abs(gradient - gradient_ref) > thr2)) then
+      call test_failed(error, "Adjoint CG gradient does not match dq/dR")
+      print"(a)", "CG gradient:"
+      print"(3es21.14)", gradient
+      print"(a)", "dq/dR contraction:"
+      print"(3es21.14)", gradient_ref
+      print"(a)", "Difference:"
+      print"(3es21.14)", gradient - gradient_ref
+      return
+   end if
+   if (any(abs(sigma - sigma_ref) > thr2)) then
+      call test_failed(error, "Adjoint CG strain derivative does not match dq/dL")
+      print"(a)", "CG sigma:"
+      print"(3es21.14)", sigma
+      print"(a)", "dq/dL contraction:"
+      print"(3es21.14)", sigma_ref
+      print"(a)", "Difference:"
+      print"(3es21.14)", sigma - sigma_ref
+   end if
+
+end subroutine test_dfdr
+
+
+subroutine test_eeq_dfdr_urea(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+   class(mchrg_model_type), allocatable :: model
+   real(wp), allocatable :: dfdq(:)
+   integer :: iat
+
+   call get_structure(mol, "X23", "urea")
+   call new_eeq2019_model(mol, model, error)
+   if (allocated(error)) return
+   allocate(dfdq(mol%nat))
+   do iat = 1, mol%nat
+      dfdq(iat) = sum(mol%xyz(:, iat))
+   end do
+   call test_dfdr(error, mol, dfdq, model)
+
+end subroutine test_eeq_dfdr_urea
+
+subroutine test_eeqbc_dfdr_urea(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+   class(mchrg_model_type), allocatable :: model
+   real(wp), allocatable :: dfdq(:)
+   integer :: iat
+
+   call get_structure(mol, "X23", "urea")
+   call new_eeqbc2025_model(mol, model, error)
+   if (allocated(error)) return
+   allocate(dfdq(mol%nat))
+   do iat = 1, mol%nat
+      dfdq(iat) = sum(mol%xyz(:, iat))
+   end do
+   call test_dfdr(error, mol, dfdq, model)
+
+end subroutine test_eeqbc_dfdr_urea
 
 
 !> Create the CG solver for the finite-difference checks, or the direct solver
@@ -2100,5 +2233,245 @@ subroutine new_cg_test_solver(mol, model, tol, maxiter, verbosity, solver, error
    call new_mchrg_solver(solver, solver_input, error)
 
 end subroutine new_cg_test_solver
+
+
+!> Fixed, non-uniform weights for the atomic charges
+pure function get_weights(nat) result(weights)
+
+   !> Number of atoms
+   integer, intent(in) :: nat
+
+   !> Weights of the atomic partial charges
+   real(wp) :: weights(nat)
+
+   integer :: iat
+
+   weights = [(sin(real(2 * iat, wp)), iat = 1, nat)]
+
+end function get_weights
+
+
+!> Compare the weighted charge response with central differences, the strain
+!> derivative with strained lattice translations of the coordination number
+subroutine check_charge_numgrad(error, mol, model)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   !> Molecular structure data
+   type(structure_type), intent(inout) :: mol
+
+   !> Charge model
+   class(mchrg_model_type), intent(in) :: model
+
+   real(wp), parameter :: step = 1.0e-5_wp
+   real(wp), parameter :: unity(3, 3) = reshape([ &
+      & 1.0_wp, 0.0_wp, 0.0_wp, 0.0_wp, 1.0_wp, 0.0_wp, &
+      & 0.0_wp, 0.0_wp, 1.0_wp], [3, 3])
+
+   integer :: iat, ic, jc
+   type(mchrg_cache) :: cache
+   real(wp) :: sigma(3, 3), numsigma(3, 3), eps(3, 3), lattice(3, 3), qr, ql
+   real(wp), allocatable :: qvec(:), weights(:), gradient(:, :), numgrad(:, :)
+   real(wp), allocatable :: trans(:, :), xyz(:, :)
+
+   allocate(qvec(mol%nat), gradient(3, mol%nat), numgrad(3, mol%nat))
+   weights = get_weights(mol%nat)
+   call get_lattice_points(mol%periodic, mol%lattice, model%ncoord%cutoff, trans)
+
+   do iat = 1, mol%nat
+      do ic = 1, 3
+         mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
+         call get_weighted_charge(error, mol, model, trans, weights, qr)
+         if (allocated(error)) return
+
+         mol%xyz(ic, iat) = mol%xyz(ic, iat) - 2 * step
+         call get_weighted_charge(error, mol, model, trans, weights, ql)
+         if (allocated(error)) return
+
+         mol%xyz(ic, iat) = mol%xyz(ic, iat) + step
+         numgrad(ic, iat) = 0.5_wp * (qr - ql) / step
+      end do
+   end do
+
+   xyz = mol%xyz
+   lattice(:, :) = mol%lattice
+   eps(:, :) = unity
+   do ic = 1, 3
+      do jc = 1, 3
+         eps(jc, ic) = eps(jc, ic) + step
+         mol%xyz(:, :) = matmul(eps, xyz)
+         mol%lattice(:, :) = matmul(eps, lattice)
+         call get_weighted_charge(error, mol, model, matmul(eps, trans), weights, qr)
+         if (allocated(error)) return
+
+         eps(jc, ic) = eps(jc, ic) - 2 * step
+         mol%xyz(:, :) = matmul(eps, xyz)
+         mol%lattice(:, :) = matmul(eps, lattice)
+         call get_weighted_charge(error, mol, model, matmul(eps, trans), weights, ql)
+         if (allocated(error)) return
+
+         eps(jc, ic) = eps(jc, ic) + step
+         mol%xyz(:, :) = xyz
+         mol%lattice(:, :) = lattice
+         numsigma(jc, ic) = 0.5_wp * (qr - ql) / step
+      end do
+   end do
+
+   call get_charges(model, mol, error, qvec, cache=cache)
+   if (allocated(error)) return
+   gradient(:, :) = 0.0_wp
+   sigma(:, :) = 0.0_wp
+   call add_charge_gradient(model, mol, error, weights, gradient, sigma, cache)
+   if (allocated(error)) return
+
+   if (any(abs(gradient - numgrad) > thr2) .or. any(abs(sigma - numsigma) > thr2)) then
+      call test_failed(error, "Weighted charge gradient differs from finite differences")
+      print "(a)", "Gradient difference:"
+      print "(3es21.12)", gradient - numgrad
+      print "(a)", "Sigma difference:"
+      print "(3es21.12)", sigma - numsigma
+   end if
+
+end subroutine check_charge_numgrad
+
+
+!> Weighted sum of the charges with fixed lattice translations
+subroutine get_weighted_charge(error, mol, model, trans, weights, wq)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   !> Molecular structure data
+   type(structure_type), intent(in) :: mol
+
+   !> Charge model
+   class(mchrg_model_type), intent(in) :: model
+
+   !> Lattice translations
+   real(wp), intent(in) :: trans(:, :)
+
+   !> Weights of the atomic partial charges
+   real(wp), intent(in) :: weights(:)
+
+   !> Weighted sum of the atomic partial charges
+   real(wp), intent(out) :: wq
+
+   type(mchrg_cache) :: cache
+   type(direct_input) :: solver_input
+   type(direct_solver) :: solver
+   real(wp), allocatable :: qvec(:)
+
+   allocate(qvec(mol%nat))
+   call new_direct_solver(solver, solver_input)
+
+   call model%update(mol, error, cache, trans)
+   if (allocated(error)) return
+   call model%solve(mol, solver, cache, error, qvec=qvec)
+   if (allocated(error)) return
+   wq = dot_product(weights, qvec)
+
+end subroutine get_weighted_charge
+
+
+!> Charged urea crystal
+subroutine test_eeq_charge_numgrad_urea(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+   class(mchrg_model_type), allocatable :: model
+
+   call get_structure(mol, "X23", "urea")
+   mol%charge = 1.0_wp
+   call new_eeq2019_model(mol, model, error)
+   if (allocated(error)) return
+   call check_charge_numgrad(error, mol, model)
+
+end subroutine test_eeq_charge_numgrad_urea
+
+
+!> An atom beyond the translations of the coordination number is still reached by
+!> the capacitance translations, both must keep to their own set in the gradient
+subroutine test_eeqbc_charge_numgrad_urea_unwrapped(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+   class(mchrg_model_type), allocatable :: model
+
+   call get_structure(mol, "X23", "urea")
+   mol%charge = 1.0_wp
+   mol%xyz(:, 1) = mol%xyz(:, 1) + 8 * mol%lattice(:, 1)
+   call new_eeqbc2025_model(mol, model, error)
+   if (allocated(error)) return
+   call check_charge_numgrad(error, mol, model)
+
+end subroutine test_eeqbc_charge_numgrad_urea_unwrapped
+
+
+!> The direct adjoint must not rely on the atomic block of the Coulomb matrix,
+!> which is singular for this cell while the bordered matrix is not
+subroutine test_eeq_adjoint_singular_znoh_1d(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+   class(mchrg_model_type), allocatable :: model
+   type(mchrg_cache) :: cache, ref_cache
+   type(direct_solver) :: solver
+   real(wp), parameter :: lat(3, 3) = reshape([ &
+      & 11.423521800016555_wp, 0.0_wp, 0.0_wp, &
+      & 0.0_wp, 11.423521800016555_wp, 0.0_wp, &
+      & 0.0_wp, 0.0_wp, 11.423521800016555_wp], [3, 3])
+   real(wp) :: sigma(3, 3), sigma_ref(3, 3)
+   real(wp), allocatable :: qvec(:), dqdr(:, :, :), dqdL(:, :, :), weights(:)
+   real(wp), allocatable :: gradient(:, :), gradient_ref(:, :), trans(:, :)
+
+   call new(mol, znoh_num, znoh_xyz, lattice=lat, &
+      & periodic=[.true., .false., .false.])
+   call new_eeq2019_model(mol, model, error)
+   if (allocated(error)) return
+
+   allocate(qvec(mol%nat), dqdr(3, mol%nat, mol%nat), dqdL(3, 3, mol%nat), &
+      & gradient(3, mol%nat), gradient_ref(3, mol%nat))
+   weights = get_weights(mol%nat)
+
+   ! Reference: contract the charge derivatives from the bordered inverse
+   call get_charges(model, mol, error, qvec, dqdr, dqdL, cache=ref_cache)
+   if (allocated(error)) return
+
+   call gemv(dqdr, weights, gradient_ref)
+   call gemv(dqdL, weights, sigma_ref)
+
+   ! Adjoint solve without the inverse in the cache
+   call new_direct_solver(solver, direct_input())
+   call get_lattice_points(mol%periodic, mol%lattice, model%ncoord%cutoff, trans)
+   call model%update(mol, error, cache, trans)
+   if (allocated(error)) return
+
+   call model%solve(mol, solver, cache, error)
+   if (allocated(error)) return
+
+   gradient(:, :) = 0.0_wp
+   sigma(:, :) = 0.0_wp
+   call model%get_external_gradient(mol, solver, cache, error, weights, &
+      & gradient, sigma)
+   if (allocated(error)) return
+
+   if (any(abs(gradient - gradient_ref) > thr1) &
+      & .or. any(abs(sigma - sigma_ref) > thr1)) then
+      call test_failed(error, "Direct adjoint gradient does not match dq/dR and dq/dL")
+      print "(a)", "Gradient difference:"
+      print "(3es21.12)", gradient - gradient_ref
+      print "(a)", "Sigma difference:"
+      print "(3es21.12)", sigma - sigma_ref
+   end if
+
+end subroutine test_eeq_adjoint_singular_znoh_1d
+
 
 end module test_pbc
