@@ -34,7 +34,7 @@ module multicharge_model_eeq
       & get_amat_rec, get_damat_rec, get_hess_rec
    use multicharge_model_cache, only: mchrg_cache
    use multicharge_model_hessian, only: coulomb_kernel, radial_hessian, &
-      & add_pair_hessian, add_pair_block
+      & add_pair_hessian, add_pair_block, add_diagonal_blocks
    use multicharge_model_type, only: mchrg_model_type
    implicit none
    private
@@ -487,13 +487,13 @@ subroutine get_damat_0d(self, mol, qvec, dadr, dadL)
    real(wp), intent(out) :: dadL(:, :, :)
 
    integer :: iat, jat, izp, jzp
-   real(wp) :: vec(3), r2, gam, arg, dtmp, dG(3), dS(3, 3)
+   real(wp) :: vec(3), r1, r2, gam, arg, dtmp, dG(3), dS(3, 3)
    real(wp), allocatable :: dadL_local(:, :, :)
 
    dadL(:, :, :) = 0.0_wp
    ! Pair blocks have unique owners; atom-wise sums go to thread-local buffers
    !$omp parallel default(none) shared(dadr, dadL, mol, self, qvec) &
-   !$omp private(iat, jat, izp, jzp, gam, r2, vec, dG, dS, dtmp, arg) &
+   !$omp private(iat, jat, izp, jzp, gam, r1, r2, vec, dG, dS, dtmp, arg) &
    !$omp private(dadL_local)
    allocate(dadL_local(3, 3, mol%nat), source=0.0_wp)
    !$omp do schedule(static)
@@ -508,10 +508,11 @@ subroutine get_damat_0d(self, mol, qvec, dadr, dadL)
          jzp = mol%id(jat)
          vec = mol%xyz(:, jat) - mol%xyz(:, iat)
          r2 = vec(1)**2 + vec(2)**2 + vec(3)**2
+         r1 = sqrt(r2)
          gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
          arg = gam * gam * r2
          dtmp = 2.0_wp * gam * exp(-arg) / (sqrtpi * r2) &
-            & - erf(sqrt(arg)) / (r2 * sqrt(r2))
+            & - erf(gam * r1) / (r2 * r1)
          dG = dtmp * vec
          dS = outerprod(vec, dG)
          dadr(:, iat, jat) = -dG * qvec(iat)
@@ -744,14 +745,14 @@ subroutine add_model_gradient_0d(self, mol, cache, pvec, alpha, beta, gradient, 
    real(wp), intent(inout) :: sigma(:, :)
 
    integer :: iat, jat, izp, jzp
-   real(wp) :: vec(3), r2, gam, arg, dtmp, wij, dG(3)
+   real(wp) :: vec(3), r1, r2, gam, arg, dtmp, wij, dG(3)
    real(wp), allocatable :: gradient_local(:, :), sigma_local(:, :), dEdcn(:)
 
    allocate(dEdcn(mol%nat))
 
    !$omp parallel default(none) &
    !$omp shared(mol, self, cache, pvec, alpha, beta, gradient, sigma, dEdcn) &
-   !$omp private(iat, jat, izp, jzp, vec, r2, gam, arg, dtmp, wij, dG) &
+   !$omp private(iat, jat, izp, jzp, vec, r1, r2, gam, arg, dtmp, wij, dG) &
    !$omp private(gradient_local, sigma_local)
    allocate(gradient_local(3, mol%nat), source=0.0_wp)
    allocate(sigma_local(3, 3), source=0.0_wp)
@@ -766,10 +767,11 @@ subroutine add_model_gradient_0d(self, mol, cache, pvec, alpha, beta, gradient, 
          jzp = mol%id(jat)
          vec = mol%xyz(:, jat) - mol%xyz(:, iat)
          r2 = vec(1)**2 + vec(2)**2 + vec(3)**2
+         r1 = sqrt(r2)
          gam = 1.0_wp / sqrt(self%rad(izp)**2 + self%rad(jzp)**2)
          arg = gam * gam * r2
          dtmp = 2.0_wp * gam * exp(-arg) / (sqrtpi * r2) &
-            & - erf(sqrt(arg)) / (r2 * sqrt(r2))
+            & - erf(gam * r1) / (r2 * r1)
          wij = alpha * (pvec(iat) * cache%vrhs(jat) + pvec(jat) * cache%vrhs(iat))
          dG = dtmp * wij * vec
          gradient_local(:, iat) = gradient_local(:, iat) - dG
@@ -910,10 +912,9 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    !> Cartesian Hessian matrix
    real(wp), intent(inout) :: hessian(:, :)
 
-   integer :: iat, izp, nat, ii
+   integer :: iat, izp, nat
    real(wp) :: c, weight
    real(wp), allocatable :: dEdcn(:), dcndr(:, :), work(:, :), trans(:, :)
-   real(wp), allocatable :: diagonal(:, :, :)
 
    ! Coordination number contribution through the electronegativity vector
    nat = mol%nat
@@ -935,29 +936,19 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    call self%ncoord%add_coordination_number_hessian(mol, trans, dEdcn, hessian)
    call gemm(work, dcndr, hessian, transb="t", beta=1.0_wp)
 
-   ! Coulomb contribution, diagonal blocks are accumulated separately
-   allocate(diagonal(3, 3, nat), source=0.0_wp)
+   ! Coulomb contribution
    if (any(mol%periodic)) then
       call add_coulomb_hessian_pbc(self, mol, cache%ewald, cache%vrhs, &
-         & adj, hessian, diagonal)
+         & adj, hessian)
    else
-      call add_coulomb_hessian_0d(self, mol, cache%vrhs, adj, hessian, diagonal)
+      call add_coulomb_hessian_0d(self, mol, cache%vrhs, adj, hessian)
    end if
-
-   !$omp parallel do default(none) schedule(static) &
-   !$omp shared(nat, hessian, diagonal) private(ii)
-   do iat = 1, nat
-      ii = 3 * (iat - 1)
-      hessian(ii + 1:ii + 3, ii + 1:ii + 3) = &
-         & hessian(ii + 1:ii + 3, ii + 1:ii + 3) + diagonal(:, :, iat)
-   end do
-   !$omp end parallel do
 
 end subroutine add_model_hessian
 
 
 !> Coulomb Hessian blocks for a molecular structure
-subroutine add_coulomb_hessian_0d(self, mol, qvec, adj, hessian, diagonal)
+subroutine add_coulomb_hessian_0d(self, mol, qvec, adj, hessian)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -971,18 +962,16 @@ subroutine add_coulomb_hessian_0d(self, mol, qvec, adj, hessian, diagonal)
    !> Adjoint vector
    real(wp), intent(in) :: adj(:)
 
-   !> Off-diagonal Cartesian Hessian blocks
+   !> Cartesian Hessian matrix
    real(wp), intent(inout) :: hessian(:, :)
-
-   !> Diagonal Cartesian Hessian blocks
-   real(wp), intent(inout) :: diagonal(:, :, :)
 
    integer :: iat, jat, izp, jzp
    real(wp) :: vec(3), r, gam, val, dr, drr, weight
    real(wp), allocatable :: diagonal_local(:, :, :)
 
-   ! Pairs own their off-diagonal blocks, so only the diagonal is accumulated
-   !$omp parallel default(none) shared(self, mol, qvec, adj, hessian, diagonal) &
+   ! Pairs own their off-diagonal blocks, the diagonal is summed per thread
+   ! and only written in the critical region
+   !$omp parallel default(none) shared(self, mol, qvec, adj, hessian) &
    !$omp private(iat, jat, izp, jzp, vec, r, gam, val, dr, drr, weight) &
    !$omp private(diagonal_local)
    allocate(diagonal_local(3, 3, mol%nat), source=0.0_wp)
@@ -1002,7 +991,7 @@ subroutine add_coulomb_hessian_0d(self, mol, qvec, adj, hessian, diagonal)
    end do
    !$omp end do
    !$omp critical (eeq_add_coulomb_hessian_0d_)
-   diagonal(:, :, :) = diagonal + diagonal_local
+   call add_diagonal_blocks(diagonal_local, hessian)
    !$omp end critical (eeq_add_coulomb_hessian_0d_)
    deallocate(diagonal_local)
    !$omp end parallel
@@ -1011,8 +1000,7 @@ end subroutine add_coulomb_hessian_0d
 
 
 !> Coulomb Hessian blocks for a 1D, 2D, or 3D periodic structure (Ewald sum)
-subroutine add_coulomb_hessian_pbc(self, mol, ewald, qvec, adj, hessian, &
-   & diagonal)
+subroutine add_coulomb_hessian_pbc(self, mol, ewald, qvec, adj, hessian)
 
    !> Electronegativity equilibration model
    class(eeq_model), intent(in) :: self
@@ -1029,11 +1017,8 @@ subroutine add_coulomb_hessian_pbc(self, mol, ewald, qvec, adj, hessian, &
    !> Adjoint vector
    real(wp), intent(in) :: adj(:)
 
-   !> Off-diagonal Cartesian Hessian blocks
+   !> Cartesian Hessian matrix
    real(wp), intent(inout) :: hessian(:, :)
-
-   !> Diagonal Cartesian Hessian blocks
-   real(wp), intent(inout) :: diagonal(:, :, :)
 
    integer :: iat, jat, izp, jzp
    real(wp) :: rij(3), dbox(3, 3), rbox(3, 3)
@@ -1043,9 +1028,10 @@ subroutine add_coulomb_hessian_pbc(self, mol, ewald, qvec, adj, hessian, &
 
    call prepare_hess_rec(ewald, work)
 
-   ! Pairs own their off-diagonal blocks, so only the diagonal is accumulated
+   ! Pairs own their off-diagonal blocks, the diagonal is summed per thread
+   ! and only written in the critical region
    !$omp parallel default(none) &
-   !$omp shared(self, mol, ewald, work, qvec, adj, hessian, diagonal) &
+   !$omp shared(self, mol, ewald, work, qvec, adj, hessian) &
    !$omp private(iat, jat, izp, jzp, rij, dbox, rbox, gam, weight) &
    !$omp private(diagonal_local)
    allocate(diagonal_local(3, 3, mol%nat), source=0.0_wp)
@@ -1065,7 +1051,7 @@ subroutine add_coulomb_hessian_pbc(self, mol, ewald, qvec, adj, hessian, &
    end do
    !$omp end do
    !$omp critical (eeq_add_coulomb_hessian_pbc_)
-   diagonal(:, :, :) = diagonal + diagonal_local
+   call add_diagonal_blocks(diagonal_local, hessian)
    !$omp end critical (eeq_add_coulomb_hessian_pbc_)
    deallocate(diagonal_local)
    !$omp end parallel

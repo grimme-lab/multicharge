@@ -26,7 +26,7 @@ module multicharge_model_hessian
    private
 
    public :: coulomb_kernel, radial_hessian, add_pair_hessian, add_pair_block, &
-      & add_chain_hessian, add_symmetric_product
+      & add_diagonal_blocks, add_chain_hessian, add_symmetric_product
 
 
 contains
@@ -166,6 +166,26 @@ subroutine add_pair_block(iat, jat, box, hessian, diagonal)
    hessian(jj:jj + 2, ii:ii + 2) = hessian(jj:jj + 2, ii:ii + 2) - box
 
 end subroutine add_pair_block
+
+
+!> Add separately accumulated diagonal blocks to the Cartesian Hessian
+subroutine add_diagonal_blocks(diagonal, hessian)
+
+   !> Diagonal block accumulator
+   real(wp), intent(in) :: diagonal(:, :, :)
+
+   !> Cartesian Hessian matrix
+   real(wp), intent(inout) :: hessian(:, :)
+
+   integer :: iat, ii
+
+   do iat = 1, size(diagonal, 3)
+      ii = 3 * (iat - 1) + 1
+      hessian(ii:ii + 2, ii:ii + 2) = hessian(ii:ii + 2, ii:ii + 2) &
+         & + diagonal(:, :, iat)
+   end do
+
+end subroutine add_diagonal_blocks
 
 
 !> Add F_Rz z_R + transpose and z_R^T F_zz z_R for an atomic variable z

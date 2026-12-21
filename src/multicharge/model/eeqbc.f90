@@ -32,7 +32,7 @@ module multicharge_model_eeqbc
    use multicharge_lattice, only: get_cutoff_trans, get_pair_extent
    use multicharge_model_cache, only: mchrg_cache
    use multicharge_model_hessian, only: coulomb_kernel, add_pair_hessian, &
-      & add_chain_hessian
+      & add_diagonal_blocks, add_chain_hessian
    use multicharge_model_type, only: mchrg_model_type
    implicit none
    private
@@ -541,16 +541,14 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    !> Cartesian Hessian matrix
    real(wp), intent(inout) :: hessian(:, :)
 
-   integer :: nat, iat, jat, izp, jzp, itr, ii
+   integer :: nat, iat, jat, izp, jzp, itr
    logical :: periodic
    real(wp) :: rij(3), vec(3), uvec(3), r, gam, gi, gj, gii, gjj, gij, wpair
    real(wp) :: val, dr, drr, dg, drg, dgg, cap, dcap, ddcap, k, t
    real(wp) :: udiff, piq, pjq, cross, term, ti, tj, li, lj, ri, rj, cij
    real(wp), allocatable :: width(:), dw(:), v(:), hard(:), dh(:), ddh(:)
-   real(wp), allocatable :: dEdcn(:), dEdqloc(:), second(:, :), second_diag(:)
+   real(wp), allocatable :: dEdcn(:), dEdqloc(:), second(:, :)
    real(wp), allocatable :: mixed(:, :, :), mixed_loc(:, :, :), trans(:, :)
-   real(wp), allocatable :: mixed_diag(:, :), mixed_loc_diag(:, :)
-   real(wp), allocatable :: diagonal(:, :, :)
    real(wp), allocatable :: dEdcn_local(:), dEdqloc_local(:), second_diag_local(:)
    real(wp), allocatable :: mixed_diag_local(:, :), mixed_loc_diag_local(:, :)
    real(wp), allocatable :: diagonal_local(:, :, :)
@@ -558,18 +556,8 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    nat = mol%nat
    periodic = any(mol%periodic)
    allocate(width(nat), dw(nat), v(nat), hard(nat), dh(nat), ddh(nat))
-   allocate(dEdcn(nat), dEdqloc(nat), second(nat, nat), second_diag(nat))
-   allocate(mixed(3, nat, nat), mixed_loc(3, nat, nat))
-   allocate(mixed_diag(3, nat), mixed_loc_diag(3, nat), diagonal(3, 3, nat))
-   dEdcn = 0.0_wp
-   dEdqloc = 0.0_wp
-   second = 0.0_wp
-   second_diag = 0.0_wp
-   mixed = 0.0_wp
-   mixed_loc = 0.0_wp
-   mixed_diag = 0.0_wp
-   mixed_loc_diag = 0.0_wp
-   diagonal = 0.0_wp
+   allocate(dEdcn(nat), dEdqloc(nat), second(nat, nat), source=0.0_wp)
+   allocate(mixed(3, nat, nat), mixed_loc(3, nat, nat), source=0.0_wp)
 
    do iat = 1, nat
       izp = mol%id(iat)
@@ -584,11 +572,11 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    end do
 
    ! Pairs own their off-diagonal entries, the O(N) diagonals are summed per thread
+   ! and only written in the critical region
    !$omp parallel default(none) &
    !$omp shared(self, mol, cache, adj, hessian, periodic, width, dw, v, &
-   !$omp& hard, dh, ddh, second, mixed, mixed_loc, nat) &
-   !$omp shared(dEdcn, dEdqloc, second_diag, mixed_diag, mixed_loc_diag, diagonal) &
-   !$omp private(iat, jat, izp, jzp, itr, rij, vec, uvec, r, gam, ii, &
+   !$omp& hard, dh, ddh, second, mixed, mixed_loc, nat, dEdcn, dEdqloc) &
+   !$omp private(iat, jat, izp, jzp, itr, rij, vec, uvec, r, gam, &
    !$omp& gi, gj, gii, gjj, gij, wpair, val, dr, drr, dg, drg, dgg, cap, dcap, &
    !$omp& ddcap, k, t, udiff, piq, pjq, cross, term, ti, tj, li, lj, ri, rj, cij) &
    !$omp private(dEdcn_local, dEdqloc_local, second_diag_local, mixed_diag_local, &
@@ -672,26 +660,15 @@ subroutine add_model_hessian(self, mol, error, cache, adj, hessian)
    !$omp critical (eeqbc_add_model_hessian_)
    dEdcn(:) = dEdcn + dEdcn_local
    dEdqloc(:) = dEdqloc + dEdqloc_local
-   second_diag(:) = second_diag + second_diag_local
-   mixed_diag(:, :) = mixed_diag + mixed_diag_local
-   mixed_loc_diag(:, :) = mixed_loc_diag + mixed_loc_diag_local
-   diagonal(:, :, :) = diagonal + diagonal_local
+   call add_diagonal_blocks(diagonal_local, hessian)
+   do iat = 1, nat
+      second(iat, iat) = second(iat, iat) + second_diag_local(iat)
+      mixed(:, iat, iat) = mixed(:, iat, iat) + mixed_diag_local(:, iat)
+      mixed_loc(:, iat, iat) = mixed_loc(:, iat, iat) + mixed_loc_diag_local(:, iat)
+   end do
    !$omp end critical (eeqbc_add_model_hessian_)
    deallocate(dEdcn_local, dEdqloc_local, second_diag_local, mixed_diag_local, &
       & mixed_loc_diag_local, diagonal_local)
-
-   ! Fold the diagonals in once every thread has added its share
-   !$omp barrier
-   !$omp do schedule(static)
-   do iat = 1, nat
-      ii = 3 * (iat - 1)
-      hessian(ii + 1:ii + 3, ii + 1:ii + 3) = &
-         & hessian(ii + 1:ii + 3, ii + 1:ii + 3) + diagonal(:, :, iat)
-      second(iat, iat) = second(iat, iat) + second_diag(iat)
-      mixed(:, iat, iat) = mixed(:, iat, iat) + mixed_diag(:, iat)
-      mixed_loc(:, iat, iat) = mixed_loc(:, iat, iat) + mixed_loc_diag(:, iat)
-   end do
-   !$omp end do
    !$omp end parallel
 
    ! The coordination numbers use their own cutoff, not the capacitance cutoff
@@ -987,7 +964,7 @@ subroutine get_damat_0d(self, mol, cn, qloc, qvec, dcndr, dcndL, &
    real(wp), intent(out) :: dadL(:, :, :)
 
    integer :: iat, jat, izp, jzp
-   real(wp) :: vec(3), r2, gam, arg, dtmp, norm_cn
+   real(wp) :: vec(3), r1, r2, gam, arg, dtmp, norm_cn
    real(wp) :: radi, radj, dradi, dradj, dG(3), dS(3, 3), dgamdL(3, 3)
    real(wp), allocatable :: dgamdr(:, :)
 
@@ -1002,7 +979,7 @@ subroutine get_damat_0d(self, mol, cn, qloc, qvec, dcndr, dcndL, &
    !$omp parallel default(none) &
    !$omp& shared(dadr, dadL, mol, self, cn, qloc, qvec) &
    !$omp& shared(cmat, dcdr, dcdL, dcndr, dcndL, dqlocdr, dqlocdL) &
-   !$omp& private(iat, izp, jat, jzp, gam, vec, r2, dtmp, norm_cn, arg) &
+   !$omp& private(iat, izp, jat, jzp, gam, vec, r1, r2, dtmp, norm_cn, arg) &
    !$omp& private(radi, radj, dradi, dradj, dgamdr, dgamdL, dG, dS) &
    !$omp& private(dadr_local, dadL_local)
    allocate(dadr_local, source=dadr)
@@ -1018,6 +995,7 @@ subroutine get_damat_0d(self, mol, cn, qloc, qvec, dcndr, dcndL, &
          jzp = mol%id(jat)
          vec = mol%xyz(:, jat) - mol%xyz(:, iat)
          r2 = vec(1)**2 + vec(2)**2 + vec(3)**2
+         r1 = sqrt(r2)
          ! Effective charge width of j
          norm_cn = 1.0_wp / self%avg_cn(jzp)**self%norm_exp
          radj = self%rad(jzp) * (1.0_wp - self%kcnrad * cn(jat) * norm_cn)
@@ -1033,7 +1011,7 @@ subroutine get_damat_0d(self, mol, cn, qloc, qvec, dcndr, dcndL, &
          ! Explicit derivative
          arg = gam * gam * r2
          dtmp = 2.0_wp * gam * exp(-arg) / (sqrtpi * r2) &
-            & - erf(sqrt(arg)) / (r2 * sqrt(r2))
+            & - erf(gam * r1) / (r2 * r1)
          dG(:) = dtmp * vec
          dS(:, :) = outerprod(vec, dG)
          dadr_local(:, iat, iat) = -dG * qvec(jat) * cmat(jat, iat) &
@@ -1060,7 +1038,7 @@ subroutine get_damat_0d(self, mol, cn, qloc, qvec, dcndr, dcndL, &
             & + dadL_local(:, :, jat)
 
          ! Capacitance derivative off-diagonal
-         dtmp = erf(sqrt(r2) * gam) / (sqrt(r2))
+         dtmp = erf(gam * r1) / r1
          dS(:, :) = outerprod(dcdr(:, iat, jat), vec)
          dadr_local(:, iat, iat) = -dtmp * qvec(jat) * dcdr(:, jat, iat) &
             & + dadr_local(:, iat, iat)
@@ -1860,7 +1838,7 @@ subroutine add_model_gradient_0d(self, mol, cache, pvec, alpha, beta, gradient, 
    real(wp), intent(inout) :: sigma(:, :)
 
    integer :: iat, jat, izp, jzp
-   real(wp) :: vec(3), r1, r2, gam, gam2, gam3, gexp, gerf, dtmp, wcoul
+   real(wp) :: vec(3), r1, r2, inv_r, gam, gam2, gam3, gexp, gerf, dtmp, wcoul
    real(wp) :: pq_i, pq_j, pq_ij, wdiag_i, wdiag_j, dG(3), dS(3, 3), norm_cn
    real(wp), allocatable :: gradient_local(:, :), sigma_local(:, :)
    real(wp), allocatable :: dEdcn_local(:), dEdqloc_local(:)
@@ -1887,7 +1865,7 @@ subroutine add_model_gradient_0d(self, mol, cache, pvec, alpha, beta, gradient, 
    !$omp parallel default(none) &
    !$omp shared(self, mol, cache, pvec, cpvec, width, dwidth, &
    !$omp& hardness, alpha, beta, gradient, sigma, dEdcn, dEdqloc) &
-   !$omp private(iat, jat, izp, jzp, vec, r1, r2, gam, gam2, gam3, gexp, gerf, &
+   !$omp private(iat, jat, izp, jzp, vec, r1, r2, inv_r, gam, gam2, gam3, gexp, gerf, &
    !$omp& dtmp, wcoul, pq_i, pq_j, pq_ij, wdiag_i, wdiag_j, dG, dS) &
    !$omp private(gradient_local, sigma_local, dEdcn_local, dEdqloc_local)
    allocate(gradient_local(3, mol%nat), sigma_local(3, 3), dEdcn_local(mol%nat), &
@@ -1909,6 +1887,7 @@ subroutine add_model_gradient_0d(self, mol, cache, pvec, alpha, beta, gradient, 
          vec = mol%xyz(:, jat) - mol%xyz(:, iat)
          r2 = vec(1)**2 + vec(2)**2 + vec(3)**2
          r1 = sqrt(r2)
+         inv_r = 1.0_wp / r1
          gam2 = 1.0_wp / (width(iat)**2 + width(jat)**2)
          gam = sqrt(gam2)
          gam3 = gam * gam2
@@ -1923,7 +1902,7 @@ subroutine add_model_gradient_0d(self, mol, cache, pvec, alpha, beta, gradient, 
             & - gexp * width(jat) * dwidth(jat) * gam3 * wcoul
 
          ! 2. Explicit geometry derivative of the Coulomb interaction
-         dG = (gam * gexp - gerf / r1) / r2 * vec
+         dG = (gam * gexp - gerf * inv_r) * inv_r * inv_r * vec
          gradient_local(:, iat) = gradient_local(:, iat) - dG * wcoul
          gradient_local(:, jat) = gradient_local(:, jat) + dG * wcoul
          sigma_local(:, :) = sigma_local + outerprod(vec, dG) * wcoul
@@ -1932,15 +1911,15 @@ subroutine add_model_gradient_0d(self, mol, cache, pvec, alpha, beta, gradient, 
          ! the diagonal enters as negative sum over the off-diagonal elements
          call get_dcpair(self%kbc, vec, self%rvdw(izp, jzp), self%cap(izp), &
             & self%cap(jzp), dG, dS)
-         dtmp = gerf / r1 * pq_ij * alpha - hardness(jat) * pq_j * alpha &
+         dtmp = gerf * inv_r * pq_ij * alpha - hardness(jat) * pq_j * alpha &
             & + (pvec(iat) * cache%xtmp(jat) &
             & - pvec(jat) * (cache%xtmp(jat) - cache%xtmp(iat))) * beta
          gradient_local(:, iat) = gradient_local(:, iat) + (dtmp - wdiag_i) * dG
-         dtmp = -gerf / r1 * pq_ij * alpha + hardness(iat) * pq_i * alpha &
+         dtmp = -gerf * inv_r * pq_ij * alpha + hardness(iat) * pq_i * alpha &
             & - (pvec(jat) * cache%xtmp(iat) &
             & - pvec(iat) * (cache%xtmp(iat) - cache%xtmp(jat))) * beta
          gradient_local(:, jat) = gradient_local(:, jat) + (dtmp + wdiag_j) * dG
-         dtmp = gerf / r1 * pq_ij * alpha &
+         dtmp = gerf * inv_r * pq_ij * alpha &
             & + (pvec(iat) * cache%xtmp(jat) + pvec(jat) * cache%xtmp(iat)) * beta
          sigma_local(:, :) = sigma_local - (dtmp - wdiag_i - wdiag_j) * dS
       end do
