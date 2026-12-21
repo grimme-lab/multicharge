@@ -390,7 +390,7 @@ subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
    real(wp) :: capi, capj, rij(3), vec(3), csum, rvdw, xij
    real(wp) :: dG(3), dS(3, 3)
    real(wp), allocatable :: dtmpdr(:, :, :), dtmpdL(:, :, :)
-   real(wp), allocatable :: dxdiag(:, :), dxdL_red(:, :, :)
+   real(wp), allocatable :: dxdiag_local(:, :), dxdL_local(:, :, :)
 
    ! Leave uninitialized for first-touch locality; the parallel loop sets all slices
    allocate(dtmpdr(3, mol%nat, mol%nat), dtmpdL(3, 3, mol%nat))
@@ -415,13 +415,14 @@ subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
    call gemm(dtmpdr, cache%cmat, dxdr(:, :, :mol%nat))
    call gemm(dtmpdL, cache%cmat, dxdL(:, :, :mol%nat))
 
-   allocate(dxdiag(3, mol%nat), dxdL_red(3, 3, mol%nat), source=0.0_wp)
-
    if (any(mol%periodic)) then
-      ! Capacitance terms for i = j, T != 0
-      !$omp parallel do default(none) schedule(static) &
+      !$omp parallel default(none) &
       !$omp& shared(mol, self, cache, dtmpdr, dtmpdL, dxdr, dxdL) &
-      !$omp& private(iat, izp, capi, rvdw, csum)
+      !$omp& private(iat, izp, jat, jzp, capi, capj, rvdw, rij, csum, dG, dS, xij) &
+      !$omp& private(dxdiag_local, dxdL_local)
+      allocate(dxdiag_local(3, mol%nat), dxdL_local(3, 3, mol%nat), source=0.0_wp)
+      ! Capacitance terms for i = j, T != 0
+      !$omp do schedule(static)
       do iat = 1, mol%nat
          izp = mol%id(iat)
          capi = self%cap(izp)
@@ -431,13 +432,10 @@ subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
          dxdr(:, :, iat) = dxdr(:, :, iat) - csum * dtmpdr(:, :, iat)
          dxdL(:, :, iat) = dxdL(:, :, iat) - csum * dtmpdL(:, :, iat)
       end do
-      !$omp end parallel do
+      !$omp end do
 
-      ! Off-diagonal pairs (jat < iat) have unique owners; reduce only O(N) terms
-      !$omp parallel do default(none) schedule(dynamic) &
-      !$omp& shared(mol, self, cache, dxdr) &
-      !$omp& private(iat, izp, jat, jzp, capi, capj, rvdw, rij, dG, dS, xij) &
-      !$omp& reduction(+:dxdiag, dxdL_red)
+      ! Off-diagonal pairs (jat < iat) have unique owners; accumulate only O(N) terms
+      !$omp do schedule(dynamic)
       do iat = 1, mol%nat
          izp = mol%id(iat)
          capi = self%cap(izp)
@@ -448,8 +446,10 @@ subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
             xij = cache%xtmp(iat) - cache%xtmp(jat)
 
             ! Diagonal elements
-            dxdiag(:, iat) = dxdiag(:, iat) + cache%xtmp(jat) * cache%dcdr(:, iat, jat)
-            dxdiag(:, jat) = dxdiag(:, jat) + cache%xtmp(iat) * cache%dcdr(:, jat, iat)
+            dxdiag_local(:, iat) = dxdiag_local(:, iat) &
+               & + cache%xtmp(jat) * cache%dcdr(:, iat, jat)
+            dxdiag_local(:, jat) = dxdiag_local(:, jat) &
+               & + cache%xtmp(iat) * cache%dcdr(:, jat, iat)
 
             ! Derivative of capacitance matrix
             dxdr(:, iat, jat) = dxdr(:, iat, jat) + xij * cache%dcdr(:, iat, jat)
@@ -457,50 +457,65 @@ subroutine get_xvec_derivs(self, mol, cache, dxdr, dxdL)
 
             rij = mol%xyz(:, jat) - mol%xyz(:, iat)
             call get_dcpair_dir(self%kbc, rij, cache%dtrans, rvdw, capi, capj, dG, dS)
-            dxdL_red(:, :, iat) = dxdL_red(:, :, iat) + xij * dS
-            dxdL_red(:, :, jat) = dxdL_red(:, :, jat) - xij * dS
+            dxdL_local(:, :, iat) = dxdL_local(:, :, iat) + xij * dS
+            dxdL_local(:, :, jat) = dxdL_local(:, :, jat) - xij * dS
          end do
-         dxdiag(:, iat) = dxdiag(:, iat) + cache%xtmp(iat) * cache%dcdr(:, iat, iat)
+         dxdiag_local(:, iat) = dxdiag_local(:, iat) &
+            & + cache%xtmp(iat) * cache%dcdr(:, iat, iat)
       end do
-      !$omp end parallel do
+      !$omp end do
+      ! After the barrier no thread writes dxdr, the diagonal can be added safely
+      !$omp critical (eeqbc_get_xvec_derivs_)
+      do iat = 1, mol%nat
+         dxdr(:, iat, iat) = dxdr(:, iat, iat) + dxdiag_local(:, iat)
+      end do
+      dxdL(:, :, :mol%nat) = dxdL(:, :, :mol%nat) + dxdL_local
+      !$omp end critical (eeqbc_get_xvec_derivs_)
+      deallocate(dxdiag_local, dxdL_local)
+      !$omp end parallel
    else
-      ! Off-diagonal pairs (jat < iat) have unique owners; reduce only O(N) terms
-      !$omp parallel do default(none) schedule(dynamic) &
-      !$omp& shared(mol, cache, dxdr) &
-      !$omp& private(iat, jat, vec, xij) &
-      !$omp& reduction(+:dxdiag, dxdL_red)
+      !$omp parallel default(none) &
+      !$omp& shared(mol, cache, dxdr, dxdL) &
+      !$omp& private(iat, jat, vec, xij, dxdiag_local, dxdL_local)
+      allocate(dxdiag_local(3, mol%nat), dxdL_local(3, 3, mol%nat), source=0.0_wp)
+      ! Off-diagonal pairs (jat < iat) have unique owners; accumulate only O(N) terms
+      !$omp do schedule(dynamic)
       do iat = 1, mol%nat
          do jat = 1, iat - 1
             xij = cache%xtmp(iat) - cache%xtmp(jat)
 
             ! Diagonal elements
-            dxdiag(:, iat) = dxdiag(:, iat) + cache%xtmp(jat) * cache%dcdr(:, iat, jat)
-            dxdiag(:, jat) = dxdiag(:, jat) + cache%xtmp(iat) * cache%dcdr(:, jat, iat)
+            dxdiag_local(:, iat) = dxdiag_local(:, iat) &
+               & + cache%xtmp(jat) * cache%dcdr(:, iat, jat)
+            dxdiag_local(:, jat) = dxdiag_local(:, jat) &
+               & + cache%xtmp(iat) * cache%dcdr(:, jat, iat)
 
             ! Derivative of capacitance matrix
             dxdr(:, iat, jat) = dxdr(:, iat, jat) + xij * cache%dcdr(:, iat, jat)
             dxdr(:, jat, iat) = dxdr(:, jat, iat) - xij * cache%dcdr(:, jat, iat)
 
             vec = mol%xyz(:, iat) - mol%xyz(:, jat)
-            dxdL_red(:, :, iat) = dxdL_red(:, :, iat) &
+            dxdL_local(:, :, iat) = dxdL_local(:, :, iat) &
                & + cache%xtmp(jat) * outerprod(vec, cache%dcdr(:, iat, jat))
-            dxdL_red(:, :, jat) = dxdL_red(:, :, jat) &
+            dxdL_local(:, :, jat) = dxdL_local(:, :, jat) &
                & + cache%xtmp(iat) * outerprod(-vec, cache%dcdr(:, jat, iat))
          end do
-         dxdiag(:, iat) = dxdiag(:, iat) + cache%xtmp(iat) * cache%dcdr(:, iat, iat)
-         dxdL_red(:, :, iat) = dxdL_red(:, :, iat) &
+         dxdiag_local(:, iat) = dxdiag_local(:, iat) &
+            & + cache%xtmp(iat) * cache%dcdr(:, iat, iat)
+         dxdL_local(:, :, iat) = dxdL_local(:, :, iat) &
             & + cache%xtmp(iat) * cache%dcdL(:, :, iat)
       end do
-      !$omp end parallel do
+      !$omp end do
+      ! After the barrier no thread writes dxdr, the diagonal can be added safely
+      !$omp critical (eeqbc_get_xvec_derivs_)
+      do iat = 1, mol%nat
+         dxdr(:, iat, iat) = dxdr(:, iat, iat) + dxdiag_local(:, iat)
+      end do
+      dxdL(:, :, :mol%nat) = dxdL(:, :, :mol%nat) + dxdL_local
+      !$omp end critical (eeqbc_get_xvec_derivs_)
+      deallocate(dxdiag_local, dxdL_local)
+      !$omp end parallel
    end if
-
-   !$omp parallel do default(none) schedule(static) &
-   !$omp& shared(mol, dxdr, dxdL, dxdiag, dxdL_red) private(iat)
-   do iat = 1, mol%nat
-      dxdr(:, iat, iat) = dxdr(:, iat, iat) + dxdiag(:, iat)
-      dxdL(:, :, iat) = dxdL(:, :, iat) + dxdL_red(:, :, iat)
-   end do
-   !$omp end parallel do
 
 end subroutine get_xvec_derivs
 
